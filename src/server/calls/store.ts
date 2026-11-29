@@ -1,4 +1,7 @@
-import { BODY_BYTE_BUDGET, CALL_LIMIT, type CallBody, type CallDetail, type CallMessage, type CallRun, type CallSummary, type CallsResponse, type GatewayCount } from "../../shared/calls.js";
+import { randomUUID } from "node:crypto";
+import { BODY_BYTE_BUDGET, CALL_LIMIT, type CallBody, type CallDetail, type CallMessage, type CallRun, type CallSummary, type CallsResponse, type GatewayCount, type RunResponse } from "../../shared/calls.js";
+import { labelKey, observeLabel, type LabelEvidence, type LabelEvidenceEntry } from "../../shared/labelEvidence.js";
+import { verdictOf } from "../../shared/verdict.js";
 import { applyReplacements, type Replacement } from "./scan.js";
 
 /**
@@ -20,7 +23,7 @@ export type Restore = {
 };
 
 /** What the recorder hands the store: a Call without its id and run, and what "Show" needs when anything is hidden. */
-export type NewCall = { call: Omit<CallDetail, "id" | "run">; restore?: Restore };
+export type NewCall = { call: Omit<CallDetail, "id" | "run" | "verdict">; restore?: Restore };
 
 type Stored = { call: CallDetail; restore?: Restore; bytes: number };
 
@@ -96,6 +99,12 @@ export class CallStore {
   private bytes = 0;
   private trimmed = 0; // how many of the oldest Calls have already lost their bodies
   private first: CallSummary | null = null;
+  /** The current run's label evidence, by `service/operation`. Kept when Calls are cleared or removed; dropped when a new run begins. */
+  private readonly evidence = new Map<string, LabelEvidenceEntry>();
+  /** Identifies this Console process, so a page can tell that the Console restarted (ids begin again). */
+  readonly instance = randomUUID();
+  /** How many times the Calls were cleared, so a page that missed a clear can tell. */
+  private clears = 0;
   /** The "Record headers and status only" setting (B3). It applies to Calls recorded after it changes. */
   headersOnly = false;
 
@@ -114,6 +123,7 @@ export class CallStore {
   startRun(at: string): void {
     this.currentRun++;
     this.runList.push({ id: this.currentRun, startedAt: at });
+    this.evidence.clear();
     this.browser = { count: 0, lastAt: null };
     this.tls = { count: 0, lastAt: null };
     this.first = null;
@@ -122,7 +132,9 @@ export class CallStore {
   /** Stores a Call and tells the subscribers. Removes the oldest Call when over the limit, and bodies when over the budget. */
   add(input: NewCall): CallSummary {
     const id = this.nextId++;
-    const call: CallDetail = { ...input.call, id, run: this.currentRun };
+    const verdict = verdictOf(input.call);
+    const call: CallDetail = { ...input.call, id, run: this.currentRun, ...(verdict ? { verdict } : {}) };
+    this.learnLabel(call);
     const size = sizeOf(call, input.restore);
     this.stored.push({ call, restore: input.restore, bytes: size });
     this.bytes += size;
@@ -138,6 +150,26 @@ export class CallStore {
       }
     }
     return summary;
+  }
+
+  /** A 501 NotImplemented confirms an operation's "not implemented" label for the run; a 2xx contradicts it, for good. */
+  private learnLabel(call: CallDetail) {
+    if (!call.service || !call.operation) return;
+    const seen = observeLabel(call);
+    if (!seen) return;
+    const key = labelKey(call.service.slug, call.operation);
+    if (this.evidence.get(key)?.evidence === "contradicted") return;
+    this.evidence.set(key, { service: call.service.slug, operation: call.operation, evidence: seen });
+  }
+
+  /** What the Calls of the current Emulator Run showed about "not implemented" labels. */
+  labelEvidence(): { run: number; operations: LabelEvidenceEntry[] } {
+    return { run: this.currentRun, operations: [...this.evidence.values()] };
+  }
+
+  /** The evidence for one operation in the current run. */
+  labelEvidenceFor(service: string, operation: string): LabelEvidence | undefined {
+    return this.evidence.get(labelKey(service, operation))?.evidence;
   }
 
   private drop() {
@@ -174,10 +206,42 @@ export class CallStore {
     return {
       calls: page.map((s) => summaryOf(s.call)),
       total: this.stored.length,
+      failed: this.stored.filter((s) => s.call.verdict && (options.run === undefined || s.call.run === options.run)).length,
       lastId: this.nextId - 1,
+      oldestId: this.stored[0]?.call.id ?? 0,
+      instance: this.instance,
+      clears: this.clears,
       limitReached: this.limitHit,
       runs: [...this.runList],
       more: matching.length > page.length,
+    };
+  }
+
+  /** The current Emulator Run at a glance, and the earlier runs that still have Calls. */
+  overview(failedLimit = 20): RunResponse {
+    const cur = this.runList.find((r) => r.id === this.currentRun)!;
+    const mine = this.stored.filter((s) => s.call.run === this.currentRun).map((s) => s.call);
+    const failed = mine.filter((c) => c.verdict);
+    const services = new Map<string, RunResponse["services"][number]>();
+    for (const c of mine) {
+      if (!c.service) continue;
+      const have = services.get(c.service.slug);
+      if (!have || c.startedAt >= have.lastAt) services.set(c.service.slug, { sdkId: c.service.sdkId, slug: c.service.slug, lastAt: c.startedAt, ...(c.region ? { lastRegion: c.region } : {}) });
+    }
+    const earlier: RunResponse["earlier"] = [];
+    for (const run of [...this.runList].reverse()) {
+      if (run.id === this.currentRun) continue;
+      const theirs = this.stored.filter((s) => s.call.run === run.id).map((s) => s.call);
+      if (theirs.length === 0) continue;
+      earlier.push({ run, calls: theirs.length, failed: theirs.filter((c) => c.verdict).length, lastAt: theirs.reduce((m, c) => (c.startedAt > m ? c.startedAt : m), theirs[0]!.startedAt) });
+    }
+    return {
+      run: cur,
+      calls: mine.length,
+      failed: failed.length,
+      failedCalls: failed.slice(-failedLimit).reverse().map(summaryOf),
+      services: [...services.values()].sort((a, b) => (a.lastAt < b.lastAt ? 1 : a.lastAt > b.lastAt ? -1 : 0)),
+      earlier,
     };
   }
 
@@ -232,6 +296,7 @@ export class CallStore {
     this.trimmed = 0;
     this.limitHit = false;
     this.first = null;
+    this.clears++;
     return n;
   }
 

@@ -1,4 +1,5 @@
 // Types for the Calls and Gateway API, imported by both the server and the UI.
+import type { Verdict } from "./verdict.js";
 
 /** The most Calls kept. Older ones are removed as new ones arrive (state C2). */
 export const CALL_LIMIT = 5000;
@@ -82,8 +83,12 @@ export type CallSummary = {
   errorCode?: string;
   /** For a failed response of an identified operation: whether its model declares that error. */
   declared?: boolean;
+  /** When `declared`: the fault of the declared error (`smithy.api#error`). A declared "server" error is the service failing. */
+  declaredFault?: "client" | "server";
   /** For a failed response: whether it is an Emulator Gap by the rule in decisions.md (501, UnknownService, InvalidAction for a modelled operation). */
   emulatorGap?: boolean;
+  /** What the Console concludes about a failed Call, from the facts above (rules in verdict.ts). Absent when the Call succeeded. Set by the store. */
+  verdict?: Verdict;
   /** How many values are hidden in this Call. POST /api/calls/reveal returns them when this is above 0. */
   hidden: number;
 };
@@ -99,13 +104,35 @@ export type CallsResponse = {
   calls: CallSummary[];
   /** Calls held now (at most CALL_LIMIT). */
   total: number;
+  /** How many of the Calls held (of `run`, when given) failed, whatever page was asked for. */
+  failed: number;
   /** The id of the latest Call recorded since the Console started, or 0. Use `after=` with it to read what is new. */
   lastId: number;
+  /** The id of the oldest Call held now, or 0 when there is none. A page drops what it holds below this. */
+  oldestId: number;
+  /** Identifies the Console process. When it changes the Console restarted, and ids began again. */
+  instance: string;
+  /** How many times the Calls were cleared. When it changes the Calls a page holds are gone. */
+  clears: number;
   /** True once a Call has been removed, or a Call's bodies have been dropped, to stay within CALL_LIMIT or the memory budget (C2). */
   limitReached: boolean;
   runs: CallRun[];
   /** Whether more Calls match, further back. */
   more: boolean;
+};
+
+/** GET /api/run: the current Emulator Run at a glance (Current run). */
+export type RunResponse = {
+  run: CallRun;
+  /** Calls held for the current run, and how many of them failed. */
+  calls: number;
+  failed: number;
+  /** The latest failed Calls of the current run, newest first (at most 20). */
+  failedCalls: CallSummary[];
+  /** Services the Calls of the current run reached, most recent first. `lastRegion` is the Region of the latest one. */
+  services: { sdkId: string; slug: string; lastAt: string; lastRegion?: string }[];
+  /** Earlier runs that still have Calls, newest first. */
+  earlier: { run: CallRun; calls: number; failed: number; lastAt: string }[];
 };
 
 /** GET /api/calls/get?id= */

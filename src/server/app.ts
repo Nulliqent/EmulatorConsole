@@ -1,6 +1,7 @@
 import http from "node:http";
 import type { HealthResponse } from "../shared/api.js";
-import type { CallResponse, CallsResponse, ClearResponse, GatewaySettingsRequest, GatewayState, GatewayStatus, RevealResponse } from "../shared/calls.js";
+import type { CallResponse, CallsResponse, ClearResponse, GatewaySettingsRequest, GatewayState, GatewayStatus, RevealResponse, RunResponse } from "../shared/calls.js";
+import type { LabelEvidenceResponse } from "../shared/labelEvidence.js";
 import { CallStore } from "./calls/store.js";
 import type { FindResponse } from "../shared/find.js";
 import type { ServiceResponse, ServicesResponse, ShapesResponse } from "../shared/models.js";
@@ -177,6 +178,30 @@ const routes: Route[] = [
         const [limit, before, after, run] = ["limit", "before", "after", "run"].map(num);
         if ([limit, before, after, run].some((v) => v !== undefined && !Number.isFinite(v))) return { status: 400, body: { error: "limit, before, after and run must be numbers" } };
         return { status: 200, body: calls.store.list({ limit, before, after, run }) satisfies CallsResponse };
+      },
+    },
+  },
+  {
+    path: "/api/run",
+    methods: {
+      // The current Emulator Run: its failed Calls, the services its Calls reached, and the earlier runs still held.
+      GET: ({ calls }): Reply => ({ status: 200, body: calls.store.overview() satisfies RunResponse }),
+    },
+  },
+  {
+    path: "/api/labels",
+    methods: {
+      // What the current run's Calls showed about "Not implemented" labels: confirmed (501) or contradicted (2xx).
+      // Only for operations the Service Model index labels "not implemented": a 2xx for an unlabelled one says nothing.
+      GET: async ({ calls, config }): Promise<Reply> => {
+        const { run, operations } = calls.store.labelEvidence();
+        const index = await modelIndex(config.modelIndexDir).catch(() => null);
+        const kept: LabelEvidenceResponse["operations"] = [];
+        for (const o of operations) {
+          const detail = await index?.detail(o.service);
+          if (detail?.operations.find((x) => x.name === o.operation)?.implementation === "not-implemented") kept.push(o);
+        }
+        return { status: 200, body: { run, operations: kept } satisfies LabelEvidenceResponse };
       },
     },
   },

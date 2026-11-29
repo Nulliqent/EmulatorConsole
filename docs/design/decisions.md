@@ -197,3 +197,9 @@
 - Why: the keyboard map says every page load moves focus to the h1, and the states doc's "filter field keeps focus on open" contradicted it. The h1 rule is the agreed one; the edge case's real need is that typing and changing filters never move focus out of the field, and that letters jump through the 436 rows.
 - Rejected: focusing the filter on open, which would break the keyboard map and skip the page heading for screen reader users.
 - Rests on: accessibility-emulator-console.md (keyboard map); states-emulator-console.md (edge case catalog)
+
+## 2026-11-29 · What a Verdict does with server faults, bodyless errors, redirects and 2xx errors
+- Decided by: Claude, default
+- Why: Request Rejected means "the operation declares this error as a refusal", so it needs a client-fault shape: a declared server error (DynamoDB InternalServerError) is Unclear with its own sentence. A bodyless error (S3 HeadObject and HeadBucket answer 404 with no body) is matched against the declared errors by status: an `httpError` trait, or 404 against `NotFound`, so it reads as Request Rejected, not "unreadable". A 3xx whose body is an `<Error>` (S3 PermanentRedirect) counts as failed, since the SDK cannot follow it; a plain redirect does not. A 2xx never fails, even with an `<Error>` body (S3 CopyObject, CompleteMultipartUpload): the Console reads the status the Emulator sent, and the Verdict stays "none" because a successful Call has none.
+- Rejected: reading 2xx bodies for errors, which would give some successful responses a Verdict from a body the Console only sometimes keeps; treating every declared error as a refusal, which calls a failing service a bad request.
+- Rests on: the Service Models for DynamoDB and S3; GLOSSARY.md (Verdict)

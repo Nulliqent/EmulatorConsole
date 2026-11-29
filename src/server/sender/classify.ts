@@ -54,6 +54,34 @@ export function declaredErrorNames(detail: ServiceModelFile, operation: string):
   return names;
 }
 
+/** What the Service Model says about the error an answer carried: its fault (`smithy.api#error`), and how it was matched. */
+export type DeclaredMatch = { fault: "client" | "server"; by: "name" | "status" };
+
+/**
+ * Finds the declared error (the operation's own errors, then the service's common ones) that an answer carried. It
+ * matches by name first (the shape's name, or an awsQuery wire code). With no readable error name, as in an S3 HEAD
+ * answer that has no body, it matches the status against the errors' `smithy.api#httpError` (and 404 against `NotFound`). `fault` is the shape's
+ * own: a declared error of fault "server" (DynamoDB InternalServerError) is the service failing, not a refused request.
+ * A shape with no `error` trait counts as a client error.
+ */
+export function matchDeclaredError(detail: ServiceModelFile, operation: string, status: number, names: Array<string | undefined>): DeclaredMatch | undefined {
+  const op = detail.operations.find((o) => o.name === operation);
+  if (!op) return undefined;
+  const wanted = names.filter((n): n is string => Boolean(n)).map(bareCode);
+  let byStatus: DeclaredMatch | undefined;
+  for (const id of [...op.errors, ...detail.commonErrors]) {
+    const shape = own(detail.shapes, id);
+    const fault: DeclaredMatch["fault"] = shape?.traits?.["smithy.api#error"] === "server" ? "server" : "client";
+    const known = [id.split("#")[1]!];
+    const query = own(shape?.traits, "aws.protocols#awsQueryError") as { code?: string } | undefined;
+    if (query?.code) known.push(query.code);
+    if (wanted.some((w) => known.includes(w))) return { fault, by: "name" };
+    // S3's HeadObject and HeadBucket declare NotFound with no httpError trait, so a bodyless 404 is read as that name.
+    if (wanted.length === 0 && (shape?.traits?.["smithy.api#httpError"] === status || (status === 404 && known[0] === "NotFound"))) byStatus ??= { fault, by: "status" };
+  }
+  return byStatus;
+}
+
 /** Whether the model declares an error that arrived as any of `names`. A wire code such as `ns#Name` or `Name:http://...` is reduced to its name. */
 export function isDeclaredError(declared: Set<string>, ...names: Array<string | undefined>): boolean {
   return names.some((n) => {

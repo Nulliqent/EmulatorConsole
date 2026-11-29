@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ServicesResponse } from "../shared/models";
+import type { RunResponse } from "../shared/calls";
 import { sortByTitle } from "../shared/services";
+import { getJson } from "./polling";
 
 // The Service Model index summary (436 services) is read once per page load and kept. The server sends it with an
 // ETag, so a reload revalidates instead of downloading it again.
@@ -52,9 +54,20 @@ export function useServiceIndex(): ServiceIndexState & { retry: () => void } {
 }
 
 /**
- * Services with Calls in this run, most recent first, as slugs. The Calls log arrives with ticket #10; until then
- * nothing has been seen, so the Services page shows no "Seen this run" row. #10 replaces this body.
+ * Services with Calls in this run, most recent first, as slugs (the Console's /api/run). Read once when the page that
+ * asks opens.
  */
 export function useSeenServices(): string[] {
-  return [];
+  const [seen, setSeen] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    getJson<RunResponse>("/api/run").then(
+      (r) => live && setSeen(r.services.map((s) => s.slug)),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  return seen;
 }

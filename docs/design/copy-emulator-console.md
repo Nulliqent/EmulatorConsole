@@ -185,11 +185,31 @@ Before the first answer, a notice's text reads "No answer since the Console star
 | New Calls | {count} new Calls | C3 |
 | Body cut | Cut at 256 KB of {size}. | C4 |
 | Binary body | Binary body, {size}. Not shown. | C5 |
-| Sensitive | Hidden · Show | C6 |
+| Sensitive | Hidden · Show (Hide, once shown) | C6 |
 | Waiting | Waiting · No response after 60 s. | C8 |
 | Body not recorded | Body not recorded | B3 |
 | Clear dialog | Clear all Calls? · The Console keeps no other copy. · Cancel · Clear | C9 |
 | Missing Call | Not listed? A request sent straight to the Emulator isn't recorded. Set up the Gateway. | |
+| Verdict: Unclear, operation not identified | The Console couldn't tell which operation this was, so it can't compare {error} with what a service defines. It could come from the Emulator or from something in the request. | |
+| Verdict: Unclear, no answer | The Emulator didn't answer. The Console has no response to read. | |
+| Verdict: Unclear, declared server error | {service} defines {error} for {operation}, but as a failure on the service's side. The Console can't tell whether the request was at fault. | |
+| Verdict: Unclear, caller left | The caller closed the connection before the Emulator answered. Nothing says the Emulator did anything wrong. | |
+| Filter, no match, no text | No Calls match. | C1 |
+| Filter, no match, action | Clear filter | C1 |
+| Headers and status only | Recording headers and status only. Bodies are not recorded. | B3 |
+| Clear done | Cleared {count} Calls. | C9 |
+| Clear failed | Couldn't clear the Calls. The Console didn't answer. | C9 |
+| Call gone | This Call isn't kept any more. It was cleared, or removed to keep the latest 5,000. | |
+| Marker strip | Marker · {time} · Calls above came after it | |
+| No Call selected | Select a Call to read its response and why it failed. | |
+| Run headings | This run · first seen {time} · Earlier run · first seen {time}, last seen {time} | A2 |
+| Current run, no Failed Calls | No Calls have failed in this run. | |
+| Current run, no services | No Calls have reached a service yet. | |
+| Current run, no Marker | No Marker has been set in this run. | |
+| "Not implemented" label, after a 2xx | Label may be out of date | |
+| "Not implemented" label, after a 501 | Confirmed in this run | |
+
+The "Not implemented in {version}" labels describe the Emulator version the Console was built from. The running Emulator may be newer, so they are learned at runtime (decision of 2026-11-26): a 501 NotImplemented from a labelled operation confirms its label for the run, any 2xx marks it "Label may be out of date", and a 4xx proves nothing.
 
 ### Gateway setup
 

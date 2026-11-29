@@ -1,6 +1,6 @@
 import { type CallBody, type CallDetail } from "../../shared/calls.js";
 import type { ModelIndex } from "../model-index/index.js";
-import { declaredErrorNames, isDeclaredError, isEmulatorGap, wireErrorCode } from "../sender/classify.js";
+import { isEmulatorGap, matchDeclaredError, wireErrorCode } from "../sender/classify.js";
 import { identify, knownService, type Identified } from "./identify.js";
 import { directionHasSensitive, maskRequest, maskResponse, type MaskContext } from "./mask.js";
 import { credentialScope, formatQuery, hideKeyHeaders, looksSecret, parseQuery, redactHeaders, redactQuery, stripSecretValues } from "./redact.js";
@@ -122,11 +122,21 @@ export async function recordExchange(index: ModelIndex | null, raw: RawExchange,
   // The failure's own words, read before anything is hidden: the code is never sensitive.
   let errorCode: string | undefined;
   let declared: boolean | undefined;
+  let declaredFault: "client" | "server" | undefined;
   let emulatorGap: boolean | undefined;
-  if (raw.status >= 400 || resHeaders["x-amzn-errortype"]) {
+  // A 3xx counts only when its body is an error (S3 PermanentRedirect); a 2xx never does, whatever its body (decisions.md).
+  const redirectError = raw.status >= 300 && raw.status < 400 && /<Error[ >]/.test(res.body.text ?? "");
+  if (raw.status >= 400 || redirectError || resHeaders["x-amzn-errortype"]) {
     errorCode = wireErrorCode(resHeaders, res.body.text ?? "");
     emulatorGap = isEmulatorGap(raw.status, [errorCode], { modelled: found !== undefined });
-    if (found && errorCode) declared = isDeclaredError(declaredErrorNames(found.detail, found.op.name), errorCode);
+    if (found) {
+      // Matched by name, or by status when there is no body to read a name from (S3 HeadObject answers 404 NotFound).
+      const match = matchDeclaredError(found.detail, found.op.name, raw.status, [errorCode]);
+      if (match) {
+        declared = true;
+        declaredFault = match.fault;
+      } else if (errorCode) declared = false;
+    }
   }
 
   let hidden = 0;
@@ -197,6 +207,7 @@ export async function recordExchange(index: ModelIndex | null, raw: RawExchange,
     ...(raw.error ? { error: raw.error } : {}),
     ...(errorCode ? { errorCode } : {}),
     ...(declared !== undefined ? { declared } : {}),
+    ...(declaredFault ? { declaredFault } : {}),
     ...(emulatorGap !== undefined ? { emulatorGap } : {}),
   };
   const call: Omit<CallDetail, "id" | "run"> = {
