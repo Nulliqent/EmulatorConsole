@@ -1,3 +1,6 @@
+import type { ImplementationLabel } from "../shared/models";
+import { LabelNote } from "./NotImplementedLabel";
+import { useLabelEvidence } from "./runFeed";
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { FindResponse } from "../shared/find";
 import { isCurated } from "../shared/curated";
@@ -16,7 +19,7 @@ export type FindHandle = { open: () => void };
 /** How long typing pauses before Find asks the server. */
 const DEBOUNCE_MS = 120;
 
-type Option = { id: string; to: string; kind: "service" | "operation"; name: string; service: string; sub?: string; curated: boolean; notImplemented: boolean };
+type Option = { id: string; to: string; kind: "service" | "operation"; name: string; service: string; sub?: string; curated: boolean; notImplemented: boolean; slug?: string; implementation?: ImplementationLabel };
 
 function optionsOf(r: FindResponse | null): Option[] {
   if (!r) return [];
@@ -38,6 +41,8 @@ function optionsOf(r: FindResponse | null): Option[] {
     service: o.service.title,
     curated: false,
     notImplemented: o.implementation !== "implemented",
+    slug: o.service.slug,
+    implementation: o.implementation,
   }));
   return [...services, ...operations];
 }
@@ -167,6 +172,7 @@ export const FindDialog = forwardRef<FindHandle>(function FindDialog(_props, ref
   }
 
   const version = result?.emulator.version ?? "";
+  const labelEvidence = useLabelEvidence(isOpen); // read each time Find opens, so it reflects the latest Calls
   const group = (kind: Option["kind"], title: string, id: string) => {
     const items = options.filter((o) => o.kind === kind);
     if (items.length === 0) return null;
@@ -189,6 +195,7 @@ export const FindDialog = forwardRef<FindHandle>(function FindDialog(_props, ref
             <span className="muted">{o.kind === "operation" ? o.service : o.sub}</span>
             {o.curated && <span className="badge">{S.curatedBadge}</span>}
             {o.notImplemented && <span className="badge">{S.findNotImplemented(version)}</span>}
+            {o.notImplemented && o.slug && o.implementation && <LabelNote label={o.implementation} evidence={labelEvidence(o.slug, o.name)} />}
           </div>
         ))}
       </div>

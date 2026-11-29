@@ -150,6 +150,134 @@ export const S = {
   serviceNotFoundTitle: "Service not found", // deck
   serviceNotFoundText: (name: string) => `The Emulator doesn't offer a service called ${name}.`, // deck
 
+  // Calls and Verdicts
+  callsTitle: "Calls", // prototype
+  currentRunTitle: "Current run", // prototype
+  runFirstSeen: (time: string) => `Run first seen ${time}`, // prototype
+  firstSeen: (time: string) => `First seen ${time}`, // prototype
+  filterCalls: "Filter Calls", // prototype
+  failedChip: "Failed", // prototype
+  allRegions: "All Regions", // prototype
+  allServices: "All services", // prototype
+  allRuns: "All runs", // added
+  regionFilterLabel: "Filter by Region", // accessible name; not shown
+  serviceFilterLabel: "Filter by service", // accessible name; not shown
+  runFilterLabel: "Filter by run", // accessible name; not shown
+  runOption: (n: number, time: string) => `Run ${n}, first seen ${time}`, // added
+  runHeadingCurrent: (time: string) => `This run · first seen ${time}`, // added
+  runHeadingEarlier: (first: string, last: string) => `Earlier run · first seen ${first}, last seen ${last}`, // added
+  clearCalls: "Clear Calls", // prototype
+  clearDialogTitle: "Clear all Calls?", // deck C9
+  clearDialogText: "The Console keeps no other copy.", // deck C9
+  cancel: "Cancel", // deck C9
+  clear: "Clear", // deck C9
+  callsCleared: (n: number) => `Cleared ${n} ${n === 1 ? "Call" : "Calls"}.`, // added
+  clearFailed: "Couldn't clear the Calls. The Console didn't answer.", // added
+  noCallsMatch: (text: string) => `No Calls match "${text}".`, // deck C1
+  noCallsMatchFilters: "No Calls match.", // added
+  clearFilter: "Clear filter", // deck C1
+  filteringRead: (n: number) => `Filtering ${n} read rows.`, // deck A5
+  readMore: (n: number) => `Read more · ${n} read so far`, // deck A5
+  callsCount: (n: number) => `${n} ${n === 1 ? "Call" : "Calls"}`, // accessibility doc
+  newCalls: (n: number) => `${n} new ${n === 1 ? "Call" : "Calls"}`, // deck C3
+  failedCallAnnounce: (operation: string, status: number) => `Failed Call: ${operation}, ${status || "no answer"}`, // accessibility doc
+  callLimitNote: "Older Calls are removed to keep the latest 5,000.", // deck C2
+  bodyRemoved: "Body removed to save memory.", // deck C2
+  headersOnlyNote: "Recording headers and status only. Bodies are not recorded.", // deck B3
+  missingCall: "Not listed? A request sent straight to the Emulator isn't recorded.", // deck
+  setUpGateway: "Set up the Gateway", // prototype
+  noCallsRecorded: "No Calls recorded in this run.", // prototype
+  noCallsText: "Point your SDK at the Gateway to see each request, its response and why it failed.", // prototype
+  selectCall: "Select a Call to read its response and why it failed.", // added
+  backToCalls: "Back to Calls", // prototype
+  callDetail: "Call detail", // accessibility doc
+  requestAndResponse: "Request and response", // accessibility doc
+  dontWrap: "Don't wrap", // accessibility doc
+  callGoneTitle: "Call not kept", // added
+  callReadFailedTitle: "Call not read", // added
+  responseStartLabel: "Start of the response", // accessible name; not shown
+  callGone:"This Call isn't kept any more. It was cleared, or removed to keep the latest 5,000.", // added
+  callReadFailed: "Couldn't read this Call. The Console didn't answer.", // added
+  callsReadFailed: "Couldn't read the Calls. The Console didn't answer.", // added
+  callsReading: "Reading Calls…", // added
+  waiting: "Waiting", // deck C8
+  noMessage: "The response carried no message.", // prototype
+  succeeded: "Succeeded. A successful Call has no Verdict.", // prototype
+  unidentifiedOperation: "Unidentified request", // added
+  resizeList: "Resize Calls list", // prototype
+  resetPanes: "Reset panes", // accessibility doc
+  openInForm: "Open in operation form", // prototype
+  openOperation: "Open the operation", // prototype
+  showService: (service: string) => `Show ${service}`, // prototype
+  otherCalls: (operation: string) => `Other ${operation} Calls`, // prototype
+  openServices: "Open Services", // prototype
+  requestLabel: "Request", // prototype
+  responseLabel: "Response", // prototype
+  copy: "Copy", // prototype
+  copyRequest: "Copy request", // accessible name; not shown
+  copyResponse: "Copy response", // accessible name; not shown
+  copyBase64: "Copy as base64", // deck C5
+  hiddenShow: "Hidden", // deck C6
+  showHidden: "Show", // deck C6
+  hideHidden: "Hide", // deck C6
+  revealFailed: "Couldn't show the hidden values. The Console didn't answer.", // added
+  bodyCut: (kept: string, size: string) => `Cut at ${kept} of ${size}.`, // deck C4
+  bodyBinary: (size: string) => `Binary body, ${size}. Not shown.`, // deck C5
+  bodyNotRecorded: "Body not recorded", // deck B3
+  bodyWithheld: "Not shown: this body could not be checked for sensitive values. Show reveals it.", // deck C6
+  noBody: "No body", // added
+  contentType: (type: string) => `Content type ${type}`, // added
+  verdictName: { "request-rejected": "Request Rejected", "emulator-gap": "Emulator Gap", unclear: "Unclear" } as const, // prototype
+  verdictOk: "OK", // prototype
+  whyDeclared: (service: string, operation: string) => `${service} defines this error for ${operation}, so it reads as a refused request. The Console can't tell whether AWS would refuse it too.`, // deck
+  whyNotImplemented: "The Emulator answered 501: it hasn't implemented this operation. Changing the request won't help.", // deck
+  whyUnknownService: (service: string) => `The Emulator doesn't offer ${service}. Changing the request won't help.`, // deck
+  whyInvalidAction: (operation: string) => `The Emulator doesn't recognize ${operation}, though AWS defines it. Changing the request won't help.`, // deck
+  whyUndeclared: (error: string, service: string, operation: string) => `${error} isn't an error ${service} defines for ${operation}. It could come from the Emulator or from something in the request.`, // deck
+  whyUnreadable: (operation: string) => `This response doesn't match the model for ${operation}.`, // deck C7
+  whySignature: "Signature checks failed through the Gateway. Try sending it straight to the Emulator.", // deck
+  whyUnidentified: (error: string) => `The Console couldn't tell which operation this was, so it can't compare ${error} with what a service defines. It could come from the Emulator or from something in the request.`, // added
+  whyNoAnswer: "The Emulator didn't answer. The Console has no response to read.", // added
+  whyAborted: "The caller closed the connection before the Emulator answered. Nothing says the Emulator did anything wrong.", // added
+  whyDeclaredServer: (error: string, service: string, operation: string) => `${service} defines ${error} for ${operation}, but as a failure on the service's side. The Console can't tell whether the request was at fault.`, // added
+  thisError: "This error", // added
+  theService: "the service", // added
+  thisOperation: "this operation", // added
+  thisService: "this service", // added
+  markerWord: "Marker", // prototype
+  markerStrip: (time: string) => `${time} · Calls above came after it`, // deck
+  noStatus: "—", // added
+  durationMs: (ms: number) => `${ms} ms`, // prototype
+  bodyOf: (title: string) => `${title} body`, // accessibility doc
+
+  // Current run
+  failedCallsTitle: "Failed Calls", // prototype
+  noFailedCalls: "No Calls have failed in this run.", // added
+  allCalls: "All Calls", // prototype
+  servicesSeen: "Services seen in Calls", // prototype
+  serviceHeader: "Service", // prototype
+  lastCallHeader: "Last Call", // prototype
+  noServicesSeen: "No Calls have reached a service yet.", // added
+  latestMarker: "Latest Marker", // prototype
+  noMarker: "No Marker has been set in this run.", // added
+  recordTitle: "Record what your code sends", // prototype
+  recordText: "Point your SDK at the Gateway to see each request, its response and why it failed.", // prototype
+  lookTitle: "Look at what is there", // prototype
+  lookText: "Open any service the Emulator offers. No setup is needed.", // prototype
+  earlierRun: "Earlier run", // prototype
+  runHeader: "Run", // prototype
+  callsHeader: "Calls", // prototype
+  markersHeader: "Markers", // prototype
+  earlierRunWhen: (first: string, last: string) => `First seen ${first}, last seen ${last}`, // prototype
+  showItsCalls: "Show its Calls", // prototype
+  markersEnded: "Ended with the run", // prototype
+  runReadFailed: "Couldn't read the run. The Console didn't answer.", // added
+  runReading: "Reading the run…", // added
+
+  // "Not implemented" labels learned at runtime (decision 2026-11-26)
+  labelOutOfDate: "Label may be out of date", // added (decision 2026-11-26)
+  labelConfirmed: "Confirmed in this run", // added (decision 2026-11-26)
+
   placeholder: "This page isn't built yet.", // deck
   notFoundTitle: "Page not found", // deck
   notFoundText: "There is no page at this address.", // deck

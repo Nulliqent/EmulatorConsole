@@ -20,15 +20,17 @@ export function Shell({ children }: { children: ReactNode }) {
   const hideRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
   const focusAfterToggle = useRef<"show" | "hide" | null>(null);
-  const lastPath = useRef(pathname);
+  // Opening a Call moves within the Calls place: the page puts focus on the Call's heading itself.
+  const place = pathname.startsWith("/calls/") ? "/calls" : pathname;
+  const lastPath = useRef(place);
 
   // Keyboard map, "Page load": focus goes to the page's h1 after navigating. On the first load focus stays at the
   // top of the page, so the skip link is the first stop.
   useEffect(() => {
-    if (lastPath.current === pathname) return;
-    lastPath.current = pathname;
+    if (lastPath.current === place) return;
+    lastPath.current = place;
     focusHeading();
-  }, [pathname]);
+  }, [place]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

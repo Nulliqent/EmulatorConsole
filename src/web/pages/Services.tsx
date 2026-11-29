@@ -19,7 +19,7 @@ const RESOURCES_TEXT: Record<ResourcesState, string> = {
 function Seen({ slugs, services }: { slugs: string[]; services: ServiceSummary[] }) {
   const bySlug = useMemo(() => new Map(services.map((s) => [s.slug, s])), [services]);
   const seen = slugs.map((slug) => bySlug.get(slug)).filter((s): s is ServiceSummary => s !== undefined);
-  if (seen.length === 0) return null; // no Calls yet (ticket #10 fills useSeenServices), so no row
+  if (seen.length === 0) return null; // no Calls yet in this run, so no row
   return (
     <section aria-labelledby="seen-h" data-testid="seen">
       <h2 id="seen-h" className="h2">
