@@ -41,3 +41,32 @@ Each team member runs as a subagent and can interact with other team members (`s
    - Once fixed, the changes are sent back to `code-reviewer` and/or `security-engineer` to review again until all issues are resolved and approved.
 5. **Documentation**:
    - `document-maintainer` updates project documentation to reflect the completed and approved feature.
+
+## Git Branch & Commit Strategy (Conventional Commits 1.0.0)
+
+All commits and branches MUST follow the **Conventional Commits 1.0.0** specification:
+
+### Commit Message Format
+
+```text
+<type>[optional scope]: <description>
+
+[optional body]
+
+[optional footer(s)]
+```
+
+- **Required types**:
+  - `feat`: A new feature (correlates with SemVer `MINOR`).
+  - `fix`: A bug fix (correlates with SemVer `PATCH`).
+- **Additional allowed types**: `build`, `chore`, `ci`, `docs`, `style`, `refactor`, `perf`, `test`, `revert`.
+- **Scope**: Optional noun in parentheses describing the affected area, e.g., `feat(console):` or `fix(parser):`.
+- **Breaking changes**: Indicated by `!` before the `:` (e.g., `feat(api)!: ...`) and/or a `BREAKING CHANGE: <description>` footer (correlates with SemVer `MAJOR`). `BREAKING CHANGE` / `BREAKING-CHANGE` MUST be uppercase.
+- **Body & Footers**: Separate the body from the description with one blank line, and footers from the body with one blank line. Footer tokens MUST use `-` instead of spaces (except `BREAKING CHANGE`) and follow git trailer format (`Token: value` or `Token #value`).
+- **Reverts**: Use `revert: <description>` with a `Refs: <sha>` footer referencing the reverted commit(s).
+- **Atomic commits**: If a change spans multiple types, split it into separate, focused commits whenever possible.
+
+### Branch Naming Strategy
+
+- Name branches using `<type>/<short-kebab-description>` matching the Conventional Commits type (e.g., `feat/roms-browser`, `fix/input-latency`, `docs/architecture-overview`, `chore/ci-setup`, `refactor/audio-engine`).
+- Keep `main` clean and releasable; develop features and fixes on feature/fix branches and merge via PRs or squash/rebase with Conventional Commit messages.
