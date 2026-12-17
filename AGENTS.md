@@ -70,3 +70,9 @@ All commits and branches MUST follow the **Conventional Commits 1.0.0** specific
 
 - Name branches using `<type>/<short-kebab-description>` matching the Conventional Commits type (e.g., `feat/roms-browser`, `fix/input-latency`, `docs/architecture-overview`, `chore/ci-setup`, `refactor/audio-engine`).
 - Keep `main` clean and releasable; develop features and fixes on feature/fix branches and merge via PRs or squash/rebase with Conventional Commit messages.
+
+## Project Context & Target Integrations
+
+Functionality in `EmulatorConsole` will be built around:
+- **aws-emulator**: https://github.com/aws/aws-emulator
+- **api-models-aws**: https://github.com/aws/api-models-aws
