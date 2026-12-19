@@ -54,6 +54,31 @@ describe('CBOR codec', () => {
     const decoded = decodeCbor(encoded);
     expect(decoded).toEqual(value);
   });
+
+  it('rejects forbidden prototype pollution map keys (M-2)', () => {
+    for (const key of ['__proto__', 'constructor', 'prototype']) {
+      // CBOR map(1) -> text(key) -> uint(1)
+      const keyBytes = Buffer.from(key, 'utf8');
+      const payload = new Uint8Array([0xa1, 0x60 + keyBytes.length, ...keyBytes, 0x01]);
+      expect(() => decodeCbor(payload)).toThrow(`Forbidden CBOR map key: ${key}`);
+    }
+  });
+
+  it('rejects declared length exceeding remaining buffer bytes (M-2)', () => {
+    // Byte string with uint32 length 0x00010000 (65536) but only 4 header bytes
+    const truncatedBytes = new Uint8Array([0x5a, 0x00, 0x01, 0x00, 0x00]);
+    expect(() => decodeCbor(truncatedBytes)).toThrow(/exceeds remaining buffer size/);
+
+    // Array claiming 100 elements with 0 remaining bytes
+    const truncatedArray = new Uint8Array([0x98, 100]);
+    expect(() => decodeCbor(truncatedArray)).toThrow(/exceeds remaining buffer size/);
+  });
+
+  it('rejects nesting deeper than 64 (M-2)', () => {
+    // 66 nested single-element arrays wrapping uint(0)
+    const nested = new Uint8Array([...new Array(66).fill(0x81), 0x00]);
+    expect(() => decodeCbor(nested)).toThrow(/max depth of 64/);
+  });
 });
 
 describe('XML helpers', () => {
@@ -71,6 +96,26 @@ describe('XML helpers', () => {
         },
       },
     });
+  });
+
+  it('rejects invalid XML tag names in valueToXml (M-3)', () => {
+    expect(() => valueToXml('foo><bar', 'x')).toThrow('Invalid XML tag name');
+    expect(() => valueToXml('1invalid', 'x')).toThrow('Invalid XML tag name');
+    expect(() => valueToXml('bad tag', 'x')).toThrow('Invalid XML tag name');
+  });
+
+  it('rejects forbidden prototype pollution tags in parseXml (M-4)', () => {
+    for (const tag of ['__proto__', 'constructor', 'prototype']) {
+      expect(() => parseXml(`<Root><${tag}>bad</${tag}></Root>`)).toThrow(
+        `Forbidden XML tag name: ${tag}`,
+      );
+    }
+  });
+
+  it('rejects XML nesting deeper than 64 (M-4)', () => {
+    const depth = 66;
+    const xml = `${'<a>'.repeat(depth)}x${'</a>'.repeat(depth)}`;
+    expect(() => parseXml(xml)).toThrow(/max depth of 64/);
   });
 });
 
@@ -198,6 +243,15 @@ describe('7-protocol Smithy serializer and deserializer', () => {
       code: 'NoSuchBucket',
       message: 'Bucket does not exist',
     });
+
+    const plainErr = deserializeOperation('restXml', op, {
+      status: 502,
+      headers: { 'content-type': 'text/plain' },
+      body: '502 Bad Gateway',
+    });
+    expect(plainErr.ok).toBe(false);
+    expect(plainErr.error?.message).toBe('502 Bad Gateway');
+    expect(plainErr.error?.raw).toBe('502 Bad Gateway');
   });
 
   it('handles awsQuery form serialization and XML unwrapping', () => {

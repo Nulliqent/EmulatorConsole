@@ -3,7 +3,13 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ParsedServiceModel } from '@emulator-console/smithy-core';
 import { buildApp } from './app.js';
-import { isAllowedOrigin, isLoopbackHost, validatePath, validatePort } from './proxy.js';
+import {
+  executeProxyRequest,
+  isAllowedOrigin,
+  isLoopbackHost,
+  validatePath,
+  validatePort,
+} from './proxy.js';
 
 describe('proxy security validators', () => {
   it('accepts only loopback Host headers', () => {
@@ -34,6 +40,22 @@ describe('proxy security validators', () => {
     expect(() => validatePath('http://evil.com')).toThrow(/Invalid path/);
     expect(() => validatePath('//evil.com')).toThrow(/Invalid path/);
     expect(() => validatePath('/../etc/passwd')).toThrow(/Invalid path/);
+    expect(() => validatePath('/%2e%2e/etc/passwd')).toThrow(/Invalid path/);
+    expect(() => validatePath('/%2E%2E/etc/passwd')).toThrow(/Invalid path/);
+    expect(() => validatePath('/foo%0d%0abar')).toThrow(/Invalid path/);
+    expect(() => validatePath('/foo%0abar')).toThrow(/Invalid path/);
+  });
+
+  it('throws Invalid HTTP method when executeProxyRequest receives a non-string method', async () => {
+    await expect(
+      executeProxyRequest({
+        port: 4566,
+        useTls: false,
+        method: 123 as unknown as string,
+        path: '/',
+        headers: {},
+      }),
+    ).rejects.toThrow(/Invalid HTTP method/);
   });
 });
 
@@ -143,6 +165,38 @@ describe('Fastify proxy endpoints', () => {
       },
     });
     expect(res.statusCode).toBe(400);
+    await app.close();
+  });
+
+  it('returns 400 on /api/proxy/invoke when service lacks operations array or method is non-string', async () => {
+    const app = buildApp();
+
+    const missingOps = await app.inject({
+      method: 'POST',
+      url: '/api/proxy/invoke',
+      headers: { host: '127.0.0.1:3000' },
+      payload: {
+        port: mockPort,
+        useTls: false,
+        service: { serviceId: 'DynamoDB' },
+        operationName: 'ListTables',
+      },
+    });
+    expect(missingOps.statusCode).toBe(400);
+
+    const badMethod = await app.inject({
+      method: 'POST',
+      url: '/api/proxy/raw',
+      headers: { host: '127.0.0.1:3000' },
+      payload: {
+        port: mockPort,
+        method: 123,
+        path: '/',
+        useTls: false,
+      },
+    });
+    expect(badMethod.statusCode).toBe(400);
+
     await app.close();
   });
 });

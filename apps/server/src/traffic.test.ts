@@ -1,6 +1,12 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  MAX_COLLECT_BYTES,
   TrafficTapManager,
   extractOperationHints,
   formatSseEvent,
@@ -8,7 +14,7 @@ import {
 } from './traffic.js';
 
 describe('redactHeaders', () => {
-  it('redacts SigV4 signature and sensitive headers while preserving safe headers', () => {
+  it('redacts SigV4 signature, access key ID, and sensitive headers while preserving safe headers', () => {
     const redacted = redactHeaders({
       Authorization:
         'AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261219/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=abcdef0123456789',
@@ -19,6 +25,8 @@ describe('redactHeaders', () => {
       'X-Amz-Target': 'DynamoDB_20120810.ListTables',
     });
 
+    expect(redacted.authorization).toContain('Credential=[REDACTED]/');
+    expect(redacted.authorization).not.toContain('AKIAIOSFODNN7EXAMPLE');
     expect(redacted.authorization).toContain('Signature=[REDACTED]');
     expect(redacted.authorization).not.toContain('abcdef0123456789');
     expect(redacted['x-amz-security-token']).toBe('[REDACTED]');
@@ -148,5 +156,188 @@ describe('TrafficTapManager', () => {
     expect(entries[0].requestHeaders.authorization).toContain('Signature=[REDACTED]');
     expect(entries[0].requestHeaders.authorization).not.toContain('deadbeef');
     expect(entries[0].requestBody).toBe('hello-tap');
+  });
+
+  it('rejects invalid traversal paths with 400 (M-1)', async () => {
+    const target = http.createServer((_req, res) => {
+      res.writeHead(200);
+      res.end('should not reach');
+    });
+    await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+    const targetAddr = target.address();
+    if (!targetAddr || typeof targetAddr === 'string') throw new Error('Expected TCP address');
+    serversToClose.push(() => new Promise<void>((resolve) => target.close(() => resolve())));
+
+    const tap = new TrafficTapManager();
+    const status = await tap.start({
+      tapPort: 0,
+      targetPort: targetAddr.port,
+      targetProtocol: 'http',
+    });
+    serversToClose.push(() => tap.stop());
+
+    for (const badPath of ['/../secret', '/%2e%2e/secret']) {
+      const res = await new Promise<{ statusCode?: number; body: string }>((resolve, reject) => {
+        const req = http.request(
+          { hostname: '127.0.0.1', port: status.tapPort, path: badPath, method: 'GET' },
+          (incoming) => {
+            const chunks: Buffer[] = [];
+            incoming.on('data', (c: Buffer) => chunks.push(c));
+            incoming.on('end', () =>
+              resolve({ statusCode: incoming.statusCode, body: Buffer.concat(chunks).toString('utf8') }),
+            );
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toContain('Invalid path');
+    }
+  });
+
+  it('strips hop-by-hop headers before forwarding upstream (M-1)', async () => {
+    let receivedHeaders: http.IncomingHttpHeaders = {};
+    const target = http.createServer((req, res) => {
+      receivedHeaders = req.headers;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+    await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+    const targetAddr = target.address();
+    if (!targetAddr || typeof targetAddr === 'string') throw new Error('Expected TCP address');
+    serversToClose.push(() => new Promise<void>((resolve) => target.close(() => resolve())));
+
+    const tap = new TrafficTapManager();
+    const status = await tap.start({
+      tapPort: 0,
+      targetPort: targetAddr.port,
+      targetProtocol: 'http',
+    });
+    serversToClose.push(() => tap.stop());
+
+    const res = await new Promise<number | undefined>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: status.tapPort,
+          path: '/check',
+          method: 'GET',
+          headers: {
+            connection: 'keep-alive',
+            'keep-alive': 'timeout=5',
+            te: 'trailers',
+            upgrade: 'h2c',
+            'x-safe': 'preserved',
+          },
+        },
+        (incoming) => {
+          incoming.resume();
+          incoming.on('end', () => resolve(incoming.statusCode));
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+
+    expect(res).toBe(200);
+    expect(receivedHeaders['x-safe']).toBe('preserved');
+    expect(receivedHeaders['keep-alive']).toBeUndefined();
+    expect(receivedHeaders.te).toBeUndefined();
+    expect(receivedHeaders.trailer).toBeUndefined();
+    expect(receivedHeaders.upgrade).toBeUndefined();
+    expect(receivedHeaders['transfer-encoding']).toBeUndefined();
+  });
+
+  it('returns 413 when request body exceeds MAX_COLLECT_BYTES (H-2)', async () => {
+    const target = http.createServer((_req, res) => {
+      res.writeHead(200);
+      res.end('ok');
+    });
+    await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+    const targetAddr = target.address();
+    if (!targetAddr || typeof targetAddr === 'string') throw new Error('Expected TCP address');
+    serversToClose.push(() => new Promise<void>((resolve) => target.close(() => resolve())));
+
+    const tap = new TrafficTapManager();
+    const status = await tap.start({
+      tapPort: 0,
+      targetPort: targetAddr.port,
+      targetProtocol: 'http',
+    });
+    serversToClose.push(() => tap.stop());
+
+    const oversized = Buffer.alloc(MAX_COLLECT_BYTES + 1, 0x61);
+    const res = await new Promise<{ statusCode?: number; body: string }>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: status.tapPort,
+          path: '/upload',
+          method: 'POST',
+          headers: { 'content-length': String(oversized.length) },
+        },
+        (incoming) => {
+          const chunks: Buffer[] = [];
+          incoming.on('data', (c: Buffer) => chunks.push(c));
+          incoming.on('end', () =>
+            resolve({ statusCode: incoming.statusCode, body: Buffer.concat(chunks).toString('utf8') }),
+          );
+        },
+      );
+      req.on('error', reject);
+      req.end(oversized);
+    });
+
+    expect(res.statusCode).toBe(413);
+    expect(res.body).toContain('exceeds maximum allowed size');
+  });
+
+  it('refuses untrusted self-signed HTTPS upstream certificates (H-1)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'emulator-console-tls-'));
+    serversToClose.push(async () => {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    const keyPath = path.join(tmpDir, 'key.pem');
+    const certPath = path.join(tmpDir, 'cert.pem');
+    execFileSync('openssl', [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-keyout',
+      keyPath,
+      '-out',
+      certPath,
+      '-days',
+      '1',
+      '-subj',
+      '/CN=127.0.0.1',
+    ]);
+
+    const target = https.createServer(
+      { key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) },
+      (_req, res) => {
+        res.writeHead(200);
+        res.end('should not trust');
+      },
+    );
+    await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+    const targetAddr = target.address();
+    if (!targetAddr || typeof targetAddr === 'string') throw new Error('Expected TCP address');
+    serversToClose.push(() => new Promise<void>((resolve) => target.close(() => resolve())));
+
+    const tap = new TrafficTapManager();
+    const status = await tap.start({
+      tapPort: 0,
+      targetPort: targetAddr.port,
+      targetProtocol: 'https',
+    });
+    serversToClose.push(() => tap.stop());
+
+    const res = await fetch(`http://127.0.0.1:${status.tapPort}/`);
+    expect(res.status).toBe(502);
   });
 });
