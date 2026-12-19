@@ -1,8 +1,70 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-import { SMITHY_CORE_VERSION } from '@emulator-console/smithy-core';
+import {
+  SMITHY_CORE_VERSION,
+  deserializeOperation,
+  serializeOperation,
+  type ParsedServiceModel,
+  type SigV4Credentials,
+} from '@emulator-console/smithy-core';
+import {
+  executeProxyRequest,
+  isAllowedOrigin,
+  isLoopbackHost,
+} from './proxy.js';
 
-export function buildApp(): FastifyInstance {
+export interface BuildAppOptions {
+  emulatorHomeDir?: string;
+}
+
+interface RawProxyBody {
+  port: number;
+  method: string;
+  path: string;
+  query?: Record<string, string>;
+  headers?: Record<string, string>;
+  body?: string;
+  bodyEncoding?: 'utf8' | 'base64';
+  useTls?: boolean;
+  sigv4?: {
+    service: string;
+    region: string;
+    credentials: SigV4Credentials;
+  };
+}
+
+interface InvokeProxyBody {
+  port: number;
+  region?: string;
+  credentials?: SigV4Credentials;
+  service: ParsedServiceModel;
+  operationName: string;
+  input?: Record<string, unknown>;
+  useTls?: boolean;
+}
+
+const DEFAULT_CREDENTIALS: SigV4Credentials = {
+  accessKeyId: 'test',
+  secretAccessKey: 'test',
+};
+
+export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   const app = Fastify({ logger: true });
+
+  app.addHook('onRequest', async (request, reply) => {
+    if (!isLoopbackHost(request.headers.host)) {
+      return reply.code(403).send({
+        error: 'Forbidden',
+        message: 'Non-loopback Host header rejected',
+      });
+    }
+    const origin = request.headers.origin;
+    if (origin && !isAllowedOrigin(origin)) {
+      return reply.code(403).send({
+        error: 'Forbidden',
+        message: 'Non-loopback Origin header rejected',
+      });
+    }
+  });
 
   app.get('/api/health', async () => {
     return {
@@ -10,6 +72,111 @@ export function buildApp(): FastifyInstance {
       service: 'emulator-console-server',
       smithyCoreVersion: SMITHY_CORE_VERSION,
     };
+  });
+
+  app.post<{ Body: RawProxyBody }>('/api/proxy/raw', async (request, reply) => {
+    const body = request.body;
+    if (!body || typeof body !== 'object') {
+      return reply.code(400).send({ error: 'BadRequest', message: 'Request body is required' });
+    }
+
+    const encodedBody =
+      body.body === undefined
+        ? undefined
+        : body.bodyEncoding === 'base64'
+          ? Buffer.from(body.body, 'base64')
+          : body.body;
+
+    try {
+      const result = await executeProxyRequest({
+        port: body.port,
+        method: body.method ?? 'POST',
+        path: body.path ?? '/',
+        query: body.query,
+        headers: body.headers,
+        body: encodedBody,
+        useTls: body.useTls ?? true,
+        emulatorHomeDir: options.emulatorHomeDir,
+        sigv4: body.sigv4,
+      });
+
+      const contentType = result.headers['content-type'] ?? '';
+      const isBinary =
+        contentType.includes('application/cbor') ||
+        contentType.includes('application/octet-stream');
+
+      return reply.code(200).send({
+        status: result.status,
+        headers: result.headers,
+        body: isBinary ? result.body.toString('base64') : result.body.toString('utf8'),
+        bodyEncoding: isBinary ? 'base64' : 'utf8',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const isValidationError = message.startsWith('Invalid ');
+      return reply.code(isValidationError ? 400 : 502).send({
+        error: isValidationError ? 'BadRequest' : 'ProxyError',
+        message,
+      });
+    }
+  });
+
+  app.post<{ Body: InvokeProxyBody }>('/api/proxy/invoke', async (request, reply) => {
+    const body = request.body;
+    if (!body?.service || !body?.operationName) {
+      return reply.code(400).send({
+        error: 'BadRequest',
+        message: 'service and operationName are required',
+      });
+    }
+
+    const operation = body.service.operations.find((op) => op.name === body.operationName);
+    if (!operation) {
+      return reply.code(404).send({
+        error: 'OperationNotFound',
+        message: `Operation "${body.operationName}" not found on service "${body.service.serviceId}"`,
+      });
+    }
+
+    try {
+      const serialized = serializeOperation({
+        protocol: body.service.protocol,
+        service: body.service,
+        operation,
+        input: body.input,
+      });
+
+      const result = await executeProxyRequest({
+        port: body.port,
+        method: serialized.method,
+        path: serialized.path,
+        query: serialized.query,
+        headers: serialized.headers,
+        body: serialized.body,
+        useTls: body.useTls ?? true,
+        emulatorHomeDir: options.emulatorHomeDir,
+        sigv4: {
+          service: body.service.endpointPrefix,
+          region: body.region ?? 'us-east-1',
+          credentials: body.credentials ?? DEFAULT_CREDENTIALS,
+        },
+      });
+
+      const deserialized = deserializeOperation(body.service.protocol, operation, {
+        status: result.status,
+        headers: result.headers,
+        body: result.body,
+      });
+
+      return reply.code(200).send(deserialized);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const isValidationError = message.startsWith('Invalid ');
+      return reply.code(isValidationError ? 400 : 502).send({
+        error: isValidationError ? 'BadRequest' : 'ProxyError',
+        message,
+      });
+    }
   });
 
   return app;
