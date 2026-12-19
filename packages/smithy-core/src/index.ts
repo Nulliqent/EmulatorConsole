@@ -14,3 +14,7 @@ export type SupportedProtocol = (typeof SUPPORTED_PROTOCOLS)[number];
 
 export * from './model.js';
 export * from './catalog.js';
+export * from './sigv4.js';
+export * from './protocols.js';
+export * from './protocols/cbor.js';
+export * from './protocols/xml.js';
