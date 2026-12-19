@@ -1,0 +1,44 @@
+services:
+  aws-emulator:
+    build:
+      context: .
+      dockerfile: docker/aws-emulator.Dockerfile
+    container_name: emulator-console-aws-emulator
+    mem_limit: 2g
+    environment:
+      EMULATOR_TELEMETRY: "off"
+      EMULATOR_LISTENER_PORT_RANGE: "10000-10020"
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:9297:9297"
+      - "127.0.0.1:9298:9298"
+      - "127.0.0.1:10000-10020:10000-10020"
+    volumes:
+      - "${HOME}/.aws/emulator:/root/.aws/emulator"
+    healthcheck:
+      test: ["CMD", "curl", "-kfsS", "https://127.0.0.1:9297/__admin/health"]
+      interval: 10s
+      timeout: 3s
+      start_period: 15s
+      retries: 5
+
+  emulator-console:
+    build:
+      context: .
+      dockerfile: docker/emulator-console.Dockerfile
+    container_name: emulator-console-app
+    network_mode: "service:aws-emulator"
+    depends_on:
+      aws-emulator:
+        condition: service_healthy
+    environment:
+      PORT: "3000"
+      EMULATOR_TELEMETRY: "off"
+    volumes:
+      - "${HOME}/.aws/emulator:/root/.aws/emulator:ro"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 3

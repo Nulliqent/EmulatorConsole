@@ -1,0 +1,8 @@
+node_modules
+dist
+.git
+.cache
+.impeccable
+*.log
+.env
+.env.local

@@ -1,0 +1,270 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import {
+  SMITHY_CORE_VERSION,
+  deserializeOperation,
+  serializeOperation,
+  type ParsedServiceModel,
+  type SigV4Credentials,
+} from '@emulator-console/smithy-core';
+import {
+  executeProxyRequest,
+  isAllowedOrigin,
+  isLoopbackHost,
+} from './proxy.js';
+import { resolveCatalog } from './catalog.js';
+import { defaultTrafficTap, type TrafficFilter } from './traffic.js';
+import { listEmulatorInstances } from './instances.js';
+
+export interface BuildAppOptions {
+  emulatorHomeDir?: string;
+  catalogPath?: string;
+}
+
+interface RawProxyBody {
+  port: number;
+  method: string;
+  path: string;
+  query?: Record<string, string>;
+  headers?: Record<string, string>;
+  body?: string;
+  bodyEncoding?: 'utf8' | 'base64';
+  useTls?: boolean;
+  sigv4?: {
+    service: string;
+    region: string;
+    credentials: SigV4Credentials;
+  };
+}
+
+interface InvokeProxyBody {
+  port: number;
+  region?: string;
+  credentials?: SigV4Credentials;
+  service: ParsedServiceModel;
+  operationName: string;
+  input?: Record<string, unknown>;
+  useTls?: boolean;
+}
+
+const DEFAULT_CREDENTIALS: SigV4Credentials = {
+  accessKeyId: 'test',
+  secretAccessKey: 'test',
+};
+
+export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
+  const app = Fastify({ logger: true });
+
+  app.addHook('onRequest', async (request, reply) => {
+    if (!isLoopbackHost(request.headers.host)) {
+      return reply.code(403).send({
+        error: 'Forbidden',
+        message: 'Non-loopback Host header rejected',
+      });
+    }
+    const origin = request.headers.origin;
+    if (origin && !isAllowedOrigin(origin)) {
+      return reply.code(403).send({
+        error: 'Forbidden',
+        message: 'Non-loopback Origin header rejected',
+      });
+    }
+  });
+
+  app.addHook('onSend', async (request, reply, payload) => {
+    if (request.url.startsWith('/api/')) {
+      reply.header('X-Content-Type-Options', 'nosniff');
+      reply.header('Cache-Control', 'no-store');
+    }
+    return payload;
+  });
+
+  app.get('/api/health', async () => {
+    return {
+      status: 'ok',
+      service: 'emulator-console-server',
+      smithyCoreVersion: SMITHY_CORE_VERSION,
+    };
+  });
+
+  app.get<{ Querystring: { q?: string } }>('/api/catalog', async (request) => {
+    return resolveCatalog(options.catalogPath, request.query.q);
+  });
+
+  app.post<{ Body: RawProxyBody }>('/api/proxy/raw', async (request, reply) => {
+    const body = request.body;
+    if (!body || typeof body !== 'object') {
+      return reply.code(400).send({ error: 'BadRequest', message: 'Request body is required' });
+    }
+
+    const encodedBody =
+      body.body === undefined
+        ? undefined
+        : body.bodyEncoding === 'base64'
+          ? Buffer.from(body.body, 'base64')
+          : body.body;
+
+    try {
+      const result = await executeProxyRequest({
+        port: body.port,
+        method: body.method ?? 'POST',
+        path: body.path ?? '/',
+        query: body.query,
+        headers: body.headers,
+        body: encodedBody,
+        useTls: body.useTls ?? true,
+        emulatorHomeDir: options.emulatorHomeDir,
+        sigv4: body.sigv4,
+      });
+
+      const contentType = result.headers['content-type'] ?? '';
+      const isBinary =
+        contentType.includes('application/cbor') ||
+        contentType.includes('application/octet-stream');
+
+      return reply.code(200).send({
+        status: result.status,
+        headers: result.headers,
+        body: isBinary ? result.body.toString('base64') : result.body.toString('utf8'),
+        bodyEncoding: isBinary ? 'base64' : 'utf8',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const isValidationError = message.startsWith('Invalid ');
+      return reply.code(isValidationError ? 400 : 502).send({
+        error: isValidationError ? 'BadRequest' : 'ProxyError',
+        message,
+      });
+    }
+  });
+
+  app.post<{ Body: InvokeProxyBody }>('/api/proxy/invoke', async (request, reply) => {
+    const body = request.body;
+    if (!body?.service || !Array.isArray(body.service.operations) || !body?.operationName) {
+      return reply.code(400).send({
+        error: 'BadRequest',
+        message: 'service (with operations array) and operationName are required',
+      });
+    }
+
+    const operation = body.service.operations.find((op) => op.name === body.operationName);
+    if (!operation) {
+      return reply.code(404).send({
+        error: 'OperationNotFound',
+        message: `Operation "${body.operationName}" not found on service "${body.service.serviceId}"`,
+      });
+    }
+
+    try {
+      const serialized = serializeOperation({
+        protocol: body.service.protocol,
+        service: body.service,
+        operation,
+        input: body.input,
+      });
+
+      const result = await executeProxyRequest({
+        port: body.port,
+        method: serialized.method,
+        path: serialized.path,
+        query: serialized.query,
+        headers: serialized.headers,
+        body: serialized.body,
+        useTls: body.useTls ?? true,
+        emulatorHomeDir: options.emulatorHomeDir,
+        sigv4: {
+          service: body.service.endpointPrefix,
+          region: body.region ?? 'us-east-1',
+          credentials: body.credentials ?? DEFAULT_CREDENTIALS,
+        },
+      });
+
+      const deserialized = deserializeOperation(body.service.protocol, operation, {
+        status: result.status,
+        headers: result.headers,
+        body: result.body,
+      });
+
+      return reply.code(200).send(deserialized);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const isValidationError = message.startsWith('Invalid ');
+      return reply.code(isValidationError ? 400 : 502).send({
+        error: isValidationError ? 'BadRequest' : 'ProxyError',
+        message,
+      });
+    }
+  });
+
+  app.get('/api/traffic/status', async () => {
+    return defaultTrafficTap.getStatus();
+  });
+
+  app.get<{ Querystring: { filter?: string; limit?: string } }>(
+    '/api/traffic/entries',
+    async (request) => {
+      const rawFilter = request.query.filter;
+      const filter: TrafficFilter =
+        rawFilter === 'errors' || rawFilter === '501' ? rawFilter : 'all';
+      const parsedLimit = request.query.limit
+        ? Number.parseInt(request.query.limit, 10)
+        : undefined;
+      const limit =
+        parsedLimit !== undefined && Number.isFinite(parsedLimit) && parsedLimit > 0
+          ? parsedLimit
+          : undefined;
+      return {
+        entries: defaultTrafficTap.getEntries({ filter, limit }),
+      };
+    },
+  );
+
+  app.post<{ Body?: { targetPort?: number; tapPort?: number } }>(
+    '/api/traffic/start',
+    async (request, reply) => {
+      const body = request.body ?? {};
+      const targetPort = body.targetPort ?? 9297;
+      try {
+        const status = await defaultTrafficTap.start({
+          targetPort,
+          tapPort: body.tapPort,
+        });
+        return reply.code(200).send(status);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const isValidationError = message.startsWith('Invalid ');
+        return reply.code(isValidationError ? 400 : 500).send({
+          error: isValidationError ? 'BadRequest' : 'TrafficTapError',
+          message,
+        });
+      }
+    },
+  );
+
+  app.post('/api/traffic/stop', async () => {
+    return defaultTrafficTap.stop();
+  });
+
+  app.post('/api/traffic/clear', async () => {
+    defaultTrafficTap.clear();
+    return defaultTrafficTap.getStatus();
+  });
+
+  app.get<{ Querystring: { filter?: string } }>(
+    '/api/traffic/stream',
+    async (request, reply) => {
+      const rawFilter = request.query.filter;
+      const filter: TrafficFilter =
+        rawFilter === 'errors' || rawFilter === '501' ? rawFilter : 'all';
+      reply.hijack();
+      defaultTrafficTap.attachSseStream(reply.raw, filter);
+    },
+  );
+
+  app.get('/api/instances', async () => {
+    return listEmulatorInstances({
+      baseDir: options.emulatorHomeDir,
+    });
+  });
+
+  return app;
+}
