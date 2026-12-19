@@ -1,1 +1,7 @@
 .impeccable/config.local.json
+node_modules/
+dist/
+.cache/
+*.log
+.env
+.env.local
