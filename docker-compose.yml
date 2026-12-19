@@ -3,6 +3,9 @@ services:
     build:
       context: .
       dockerfile: docker/aws-emulator.Dockerfile
+      args:
+        AWS_EMULATOR_VERSION: "${AWS_EMULATOR_VERSION:-1.0.1325}"
+        AWS_EMULATOR_SHA256: "${AWS_EMULATOR_SHA256:-}"
     container_name: emulator-console-aws-emulator
     mem_limit: 2g
     environment:
