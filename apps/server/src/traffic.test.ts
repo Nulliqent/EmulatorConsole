@@ -6,12 +6,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_MAX_BODY_BYTES,
+  DEFAULT_TAP_PORT,
   MAX_COLLECT_BYTES,
   TrafficTapManager,
   extractOperationHints,
   formatSseEvent,
   redactHeaders,
+  redactPayload,
 } from './traffic.js';
+
+describe('DEFAULT_TAP_PORT', () => {
+  it('defaults to 9298 matching docker-compose.yml', () => {
+    expect(DEFAULT_TAP_PORT).toBe(9298);
+    expect(new TrafficTapManager().getStatus().tapPort).toBe(9298);
+  });
+});
 
 describe('redactHeaders', () => {
   it('redacts SigV4 signature, access key ID, and sensitive headers while preserving safe headers', () => {
@@ -34,6 +44,154 @@ describe('redactHeaders', () => {
     expect(redacted.cookie).toBe('[REDACTED]');
     expect(redacted['content-type']).toBe('application/x-amz-json-1.0');
     expect(redacted['x-amz-target']).toBe('DynamoDB_20120810.ListTables');
+  });
+});
+
+describe('redactPayload', () => {
+  it('redacts Secrets Manager SecretString and SecretBinary across create/put/update/get JSON payloads', () => {
+    for (const operationHint of ['CreateSecret', 'PutSecretValue', 'UpdateSecret', 'GetSecretValue']) {
+      const payload = JSON.stringify({
+        Name: 'prod/db',
+        SecretString: '{"password":"super-secret-value"}',
+        SecretBinary: 'c2VjcmV0LWJpbmFyeQ==',
+        VersionId: 'v1',
+      });
+      const redacted = redactPayload(payload, { serviceHint: 'secretsmanager', operationHint });
+      const parsed = JSON.parse(redacted) as Record<string, unknown>;
+      expect(parsed.Name).toBe('prod/db');
+      expect(parsed.VersionId).toBe('v1');
+      expect(parsed.SecretString).toBe('[REDACTED]');
+      expect(parsed.SecretBinary).toBe('[REDACTED]');
+      expect(redacted).not.toContain('super-secret-value');
+      expect(redacted).not.toContain('c2VjcmV0LWJpbmFyeQ==');
+    }
+  });
+
+  it('redacts SecretAccessKey and SessionToken in credential JSON responses', () => {
+    const payload = JSON.stringify({
+      Credentials: {
+        AccessKeyId: 'ASIAEXAMPLEKEYID',
+        SecretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        SessionToken: 'FwoGZXIvYXdzEBYaDExampleSessionToken',
+      },
+    });
+    const redacted = redactPayload(payload, { serviceHint: 'sts', operationHint: 'AssumeRole' });
+    const parsed = JSON.parse(redacted) as { Credentials: Record<string, string> };
+    expect(parsed.Credentials.AccessKeyId).toBe('ASIAEXAMPLEKEYID');
+    expect(parsed.Credentials.SecretAccessKey).toBe('[REDACTED]');
+    expect(parsed.Credentials.SessionToken).toBe('[REDACTED]');
+    expect(redacted).not.toContain('wJalrXUtnFEMI');
+    expect(redacted).not.toContain('FwoGZXIvYXdzEBYaDExampleSessionToken');
+  });
+
+  it('redacts SSM Value and nested Parameters[].Value across PutParameter/GetParameter/GetParameters/GetParametersByPath', () => {
+    const putReq = JSON.stringify({ Name: '/app/db-pass', Value: 'ssm-secret-1', Type: 'SecureString' });
+    const redactedPut = redactPayload(putReq, { serviceHint: 'ssm', operationHint: 'PutParameter' });
+    expect(JSON.parse(redactedPut)).toEqual({
+      Name: '/app/db-pass',
+      Value: '[REDACTED]',
+      Type: 'SecureString',
+    });
+
+    const getRes = JSON.stringify({
+      Parameter: { Name: '/app/db-pass', Type: 'SecureString', Value: 'ssm-secret-2' },
+    });
+    const redactedGet = redactPayload(getRes, { serviceHint: 'AmazonSSM', operationHint: 'GetParameter' });
+    expect(JSON.parse(redactedGet)).toEqual({
+      Parameter: { Name: '/app/db-pass', Type: 'SecureString', Value: '[REDACTED]' },
+    });
+
+    for (const operationHint of ['GetParameters', 'GetParametersByPath']) {
+      const listRes = JSON.stringify({
+        Parameters: [
+          { Name: '/app/a', Value: 'secret-a', Type: 'SecureString' },
+          { Name: '/app/b', Value: 'secret-b', Type: 'String' },
+        ],
+        InvalidParameters: ['/app/missing'],
+      });
+      const redactedList = redactPayload(listRes, { serviceHint: 'ssm', operationHint });
+      const parsed = JSON.parse(redactedList) as {
+        Parameters: Array<{ Name: string; Value: string; Type: string }>;
+        InvalidParameters: string[];
+      };
+      expect(parsed.Parameters).toEqual([
+        { Name: '/app/a', Value: '[REDACTED]', Type: 'SecureString' },
+        { Name: '/app/b', Value: '[REDACTED]', Type: 'String' },
+      ]);
+      expect(parsed.InvalidParameters).toEqual(['/app/missing']);
+      expect(redactedList).not.toContain('secret-a');
+      expect(redactedList).not.toContain('secret-b');
+    }
+  });
+
+  it('preserves non-SSM Value fields such as DynamoDB tags', () => {
+    const raw = JSON.stringify({ Tags: [{ Key: 'env', Value: 'prod' }] });
+    expect(redactPayload(raw, { serviceHint: 'dynamodb', operationHint: 'TagResource' })).toBe(raw);
+  });
+
+  it('falls back to field-pattern masking for malformed and truncated JSON payloads', () => {
+    const malformed = '{"Name":"db","SecretString":"raw-secret-with-\\\"quote","broken":';
+    const redactedMalformed = redactPayload(malformed, {
+      serviceHint: 'secretsmanager',
+      operationHint: 'CreateSecret',
+    });
+    expect(redactedMalformed).not.toContain('raw-secret-with');
+    expect(redactedMalformed).toContain('"SecretString":"[REDACTED]"');
+
+    const truncated = '{"Name":"db","SecretString":"unterminated-truncated-secret';
+    const redactedTruncated = redactPayload(truncated, {
+      serviceHint: 'secretsmanager',
+      operationHint: 'GetSecretValue',
+    });
+    expect(redactedTruncated).not.toContain('unterminated-truncated-secret');
+    expect(redactedTruncated).toContain('[REDACTED]');
+
+    const truncatedSsm = '{"Parameters":[{"Name":"/p","Value":"ssm-truncated-val';
+    const redactedSsm = redactPayload(truncatedSsm, {
+      serviceHint: 'ssm',
+      operationHint: 'GetParameters',
+    });
+    expect(redactedSsm).not.toContain('ssm-truncated-val');
+    expect(redactedSsm).toContain('[REDACTED]');
+  });
+
+  it('masks XML credential responses and truncated XML tags', () => {
+    const stsXml =
+      '<AssumeRoleResponse><AssumeRoleResult><Credentials>' +
+      '<AccessKeyId>ASIAKEY</AccessKeyId>' +
+      '<SecretAccessKey>xml-secret-access-key</SecretAccessKey>' +
+      '<SessionToken>xml-session-token</SessionToken>' +
+      '</Credentials></AssumeRoleResult></AssumeRoleResponse>';
+    const redactedSts = redactPayload(stsXml, { serviceHint: 'sts', operationHint: 'AssumeRole' });
+    expect(redactedSts).toContain('<AccessKeyId>ASIAKEY</AccessKeyId>');
+    expect(redactedSts).toContain('<SecretAccessKey>[REDACTED]</SecretAccessKey>');
+    expect(redactedSts).toContain('<SessionToken>[REDACTED]</SessionToken>');
+    expect(redactedSts).not.toContain('xml-secret-access-key');
+    expect(redactedSts).not.toContain('xml-session-token');
+
+    const truncatedIamXml =
+      '<CreateAccessKeyResponse><AccessKey><AccessKeyId>AKIAKEY</AccessKeyId>' +
+      '<SecretAccessKey>truncated-iam-secret';
+    const redactedIam = redactPayload(truncatedIamXml, {
+      serviceHint: 'iam',
+      operationHint: 'CreateAccessKey',
+    });
+    expect(redactedIam).not.toContain('truncated-iam-secret');
+    expect(redactedIam).toContain('<SecretAccessKey>[REDACTED]');
+  });
+
+  it('masks form-urlencoded SSM PutParameter Value fields', () => {
+    const form = 'Action=PutParameter&Name=%2Fapp%2Fsecret&Value=form-secret-val&Type=SecureString';
+    const redacted = redactPayload(form, { serviceHint: 'ssm', operationHint: 'PutParameter' });
+    expect(redacted).not.toContain('form-secret-val');
+    expect(redacted).toContain('Value=[REDACTED]');
+    expect(redacted).toContain('Name=%2Fapp%2Fsecret');
+  });
+
+  it('returns non-secret payloads unchanged', () => {
+    const raw = '{"TableNames":["orders"]}';
+    expect(redactPayload(raw, { serviceHint: 'dynamodb', operationHint: 'ListTables' })).toBe(raw);
+    expect(redactPayload('')).toBe('');
   });
 });
 
@@ -339,5 +497,103 @@ describe('TrafficTapManager', () => {
 
     const res = await fetch(`http://127.0.0.1:${status.tapPort}/`);
     expect(res.status).toBe(502);
+  });
+
+  it('redacts secret payloads before truncation, storage, and SSE broadcast while forwarding verbatim', async () => {
+    let upstreamReceivedBody = '';
+    const hugeSecretValue = `top-secret-${'X'.repeat(DEFAULT_MAX_BODY_BYTES + 1024)}`;
+    const reqJson = JSON.stringify({
+      Name: 'app/huge',
+      SecretString: hugeSecretValue,
+      Description: 'pre-truncation-test',
+    });
+    const stsXml =
+      '<AssumeRoleResponse><AssumeRoleResult><Credentials>' +
+      '<AccessKeyId>ASIAEXAMPLE</AccessKeyId>' +
+      '<SecretAccessKey>live-xml-secret-key</SecretAccessKey>' +
+      '<SessionToken>live-xml-session-token</SessionToken>' +
+      '</Credentials></AssumeRoleResult></AssumeRoleResponse>';
+
+    const target = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        upstreamReceivedBody = Buffer.concat(chunks).toString('utf8');
+        if (req.headers['x-amz-target'] === 'secretsmanager.CreateSecret') {
+          res.writeHead(200, { 'content-type': 'application/x-amz-json-1.1' });
+          res.end(
+            JSON.stringify({
+              ARN: 'arn:aws:secretsmanager:us-east-1:123456789012:secret:app/huge',
+              Name: 'app/huge',
+              SecretString: hugeSecretValue,
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/xml' });
+        res.end(stsXml);
+      });
+    });
+
+    await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+    const targetAddr = target.address();
+    if (!targetAddr || typeof targetAddr === 'string') throw new Error('Expected TCP address');
+    serversToClose.push(() => new Promise<void>((resolve) => target.close(() => resolve())));
+
+    const tap = new TrafficTapManager();
+    const status = await tap.start({
+      tapPort: 0,
+      targetPort: targetAddr.port,
+      targetProtocol: 'http',
+    });
+    serversToClose.push(() => tap.stop());
+
+    const streamedEntries: Array<{ requestBody: string; responseBody: string }> = [];
+    const unsubscribe = tap.subscribe((entry) => {
+      streamedEntries.push({
+        requestBody: entry.requestBody,
+        responseBody: entry.responseBody,
+      });
+    });
+
+    const smRes = await fetch(`http://127.0.0.1:${status.tapPort}/`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-amz-json-1.1',
+        'x-amz-target': 'secretsmanager.CreateSecret',
+      },
+      body: reqJson,
+    });
+    const smBody = (await smRes.json()) as { SecretString: string };
+    expect(upstreamReceivedBody).toBe(reqJson);
+    expect(smBody.SecretString).toBe(hugeSecretValue);
+
+    const stsRes = await fetch(`http://127.0.0.1:${status.tapPort}/?Action=AssumeRole`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'Action=AssumeRole&RoleArn=arn:aws:iam::123:role/demo',
+    });
+    const stsBody = await stsRes.text();
+    expect(stsBody).toContain('live-xml-secret-key');
+    unsubscribe();
+
+    const entries = tap.getEntries();
+    expect(entries).toHaveLength(2);
+
+    // Entry 1: Secrets Manager huge body redacted BEFORE truncation (so no raw secret bytes remain)
+    expect(entries[0].requestBody).toContain('"SecretString":"[REDACTED]"');
+    expect(entries[0].requestBody).not.toContain('top-secret-');
+    expect(entries[0].responseBody).toContain('"SecretString":"[REDACTED]"');
+    expect(entries[0].responseBody).not.toContain('top-secret-');
+
+    // Entry 2: STS XML response redacted in stored entry and SSE broadcast listener
+    expect(entries[1].responseBody).toContain('<SecretAccessKey>[REDACTED]</SecretAccessKey>');
+    expect(entries[1].responseBody).toContain('<SessionToken>[REDACTED]</SessionToken>');
+    expect(entries[1].responseBody).not.toContain('live-xml-secret-key');
+    expect(entries[1].responseBody).not.toContain('live-xml-session-token');
+
+    // Same redacted values emitted to subscribers / SSE
+    expect(streamedEntries[0].requestBody).not.toContain('top-secret-');
+    expect(streamedEntries[1].responseBody).not.toContain('live-xml-secret-key');
   });
 });

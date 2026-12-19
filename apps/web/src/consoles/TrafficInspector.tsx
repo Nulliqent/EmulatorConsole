@@ -39,7 +39,7 @@ export interface TrafficInspectorProps {
   onReplay?: (entry: TrafficEntry) => void;
 }
 
-export const DEFAULT_TAP_PORT = 9299;
+export const DEFAULT_TAP_PORT = 9298;
 
 export function filterTrafficEntries(
   entries: TrafficEntry[],
