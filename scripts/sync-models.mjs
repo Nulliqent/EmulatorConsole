@@ -25,12 +25,16 @@ const DEFAULT_OUT_DIR = resolve('.cache/models');
 export const DEFAULT_API_MODELS_REF = 'fb6d69ae26df239994b063525a94519af8ef1392';
 export const DEFAULT_AWS_EMULATOR_REF = 'v1.0.1325';
 
+const VALID_GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
+
 export function isValidGitRef(ref) {
   return (
     typeof ref === 'string' &&
-    ref.length > 0 &&
-    !ref.startsWith('-') &&
-    !/\s/.test(ref)
+    VALID_GIT_REF_RE.test(ref) &&
+    !ref.includes('..') &&
+    !ref.includes('//') &&
+    !ref.endsWith('/') &&
+    !ref.endsWith('.lock')
   );
 }
 
@@ -92,7 +96,7 @@ export function shallowClone(repoUrl, ref, dest) {
   }
   // Use init + fetch --depth 1 so commit SHAs work alongside tags and branches.
   mkdirSync(dest, { recursive: true });
-  execFileSync('git', ['init', dest], { stdio: 'inherit' });
+  execFileSync('git', ['init', '--', dest], { stdio: 'inherit' });
   execFileSync('git', ['-C', dest, 'remote', 'add', 'origin', repoUrl], {
     stdio: 'inherit',
   });

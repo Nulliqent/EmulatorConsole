@@ -58,7 +58,7 @@ describe('isValidContainerId', () => {
 });
 
 describe('isAllowedEmulatorContainer', () => {
-  it('allows containers matching explicit aws-emulator labels', () => {
+  it('allows containers matching explicit aws-emulator ownership labels', () => {
     expect(
       isAllowedEmulatorContainer({
         image: 'custom/runtime:1.0',
@@ -71,16 +71,11 @@ describe('isAllowedEmulatorContainer', () => {
         labels: { 'org.aws-emulator.managed': 'true' },
       }),
     ).toBe(true);
-    expect(
-      isAllowedEmulatorContainer({
-        image: 'custom/runtime:1.0',
-        labels: { app: 'aws-emulator' },
-      }),
-    ).toBe(true);
   });
 
   it('allows containers matching exact aws-emulator image repositories', () => {
     expect(isAllowedEmulatorContainer({ image: 'aws-emulator:latest', labels: {} })).toBe(true);
+    expect(isAllowedEmulatorContainer({ image: 'aws/aws-emulator:1.0.0', labels: {} })).toBe(true);
     expect(isAllowedEmulatorContainer({ image: 'ghcr.io/aws/aws-emulator:0.5.0', labels: {} })).toBe(true);
     expect(
       isAllowedEmulatorContainer({
@@ -88,10 +83,22 @@ describe('isAllowedEmulatorContainer', () => {
         labels: {},
       }),
     ).toBe(true);
-    expect(isAllowedEmulatorContainer({ image: 'localhost:5000/aws-emulator:dev', labels: {} })).toBe(true);
   });
 
-  it('rejects unrelated host containers and spoofed image names', () => {
+  it('rejects generic app label, untrusted registry suffixes, and unrelated host containers', () => {
+    expect(
+      isAllowedEmulatorContainer({
+        image: 'custom/runtime:1.0',
+        labels: { app: 'aws-emulator' },
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedEmulatorContainer({
+        image: 'untrusted.registry/foo/aws-emulator:latest',
+        labels: {},
+      }),
+    ).toBe(false);
+    expect(isAllowedEmulatorContainer({ image: 'localhost:5000/aws-emulator:dev', labels: {} })).toBe(false);
     expect(isAllowedEmulatorContainer({ image: 'postgres:16', labels: {} })).toBe(false);
     expect(isAllowedEmulatorContainer({ image: 'redis:7', labels: { app: 'cache' } })).toBe(false);
     expect(isAllowedEmulatorContainer({ image: 'evil/aws-emulator-fake:latest', labels: {} })).toBe(false);
@@ -164,6 +171,19 @@ describe('listDockerContainers', () => {
     expect(containers[1]?.id).toBe('cccc9999dddd0000eeee1111ffff2222');
     expect(containers[1]?.state).toBe('exited');
     expect(containers[1]?.name).toBe('custom-emu');
+  });
+
+  it('throws DockerError(502) when Docker Engine returns malformed JSON', async () => {
+    const socketPath = await startMockDockerSocket((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{not-valid-json');
+    });
+
+    await expect(listDockerContainers(socketPath)).rejects.toMatchObject({
+      name: 'DockerError',
+      statusCode: 502,
+      message: 'Invalid JSON response from Docker Engine API',
+    } satisfies Partial<DockerError>);
   });
 });
 
@@ -276,6 +296,32 @@ describe('runDockerContainerAction', () => {
     expect(calls).toContain(`POST /containers/${VALID_ID}/stop`);
     expect(calls).toContain(`POST /containers/${VALID_ID}/restart`);
     expect(calls).toContain(`DELETE /containers/${VALID_ID}`);
+  });
+
+  it('uses resolved 64-char inspected.Id for follow-up lifecycle calls', async () => {
+    const SHORT_ID = 'aaaa1111bbbb';
+    const FULL_ID = 'aaaa1111bbbb2222cccc3333dddd4444eeee5555ffff6666aaaa7777bbbb8888';
+    const calls: string[] = [];
+    const socketPath = await startMockDockerSocket((req, res) => {
+      calls.push(`${req.method} ${req.url}`);
+      if (req.method === 'GET' && req.url === `/containers/${SHORT_ID}/json`) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            Id: FULL_ID,
+            Config: { Image: 'ghcr.io/aws/aws-emulator:latest', Labels: {} },
+            State: { Running: true, Status: 'running' },
+          }),
+        );
+        return;
+      }
+      res.writeHead(204);
+      res.end();
+    });
+
+    const result = await runDockerContainerAction(SHORT_ID, 'stop', socketPath);
+    expect(result).toEqual({ id: FULL_ID, action: 'stop', ok: true });
+    expect(calls).toEqual([`GET /containers/${SHORT_ID}/json`, `POST /containers/${FULL_ID}/stop`]);
   });
 });
 

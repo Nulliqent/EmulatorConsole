@@ -236,6 +236,11 @@ export async function executeProxyRequest(
             body: Buffer.concat(chunks),
           });
         });
+        res.on('error', (err) => {
+          if (exceeded) return;
+          exceeded = true;
+          reject(err);
+        });
       },
     );
 

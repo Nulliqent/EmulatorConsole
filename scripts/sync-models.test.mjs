@@ -66,9 +66,34 @@ describe('scripts/sync-models.mjs supply-chain pinning', () => {
   it('validates git refs safely', () => {
     assert.equal(isValidGitRef('fb6d69ae26df239994b063525a94519af8ef1392'), true);
     assert.equal(isValidGitRef('v1.0.1325'), true);
+    assert.equal(isValidGitRef('refs/tags/v1.0.0'), true);
     assert.equal(isValidGitRef(''), false);
     assert.equal(isValidGitRef('--upload-pack=evil'), false);
     assert.equal(isValidGitRef('ref with spaces'), false);
+    assert.equal(isValidGitRef('bad..ref'), false);
+    assert.equal(isValidGitRef('bad//ref'), false);
+    assert.equal(isValidGitRef('bad.lock'), false);
+    assert.equal(isValidGitRef('bad/'), false);
+    assert.equal(isValidGitRef('bad@{0}'), false);
+    assert.equal(isValidGitRef('bad:ref'), false);
+    assert.equal(isValidGitRef('bad;rm -rf /'), false);
+  });
+
+  it('rejects non-integer SMOKE_MAX_ATTEMPTS and SMOKE_SLEEP_SECONDS in smoke-docker-compose.sh', () => {
+    const scriptPath = resolve('scripts/smoke-docker-compose.sh');
+    const badAttempts = spawnSync('bash', [scriptPath, '--no-up'], {
+      env: { PATH: process.env.PATH, SMOKE_MAX_ATTEMPTS: 'abc' },
+      encoding: 'utf8',
+    });
+    assert.equal(badAttempts.status, 2);
+    assert.match(badAttempts.stderr, /SMOKE_MAX_ATTEMPTS/);
+
+    const badSleep = spawnSync('bash', [scriptPath, '--no-up'], {
+      env: { PATH: process.env.PATH, SMOKE_SLEEP_SECONDS: '-1' },
+      encoding: 'utf8',
+    });
+    assert.equal(badSleep.status, 2);
+    assert.match(badSleep.stderr, /SMOKE_SLEEP_SECONDS/);
   });
 });
 

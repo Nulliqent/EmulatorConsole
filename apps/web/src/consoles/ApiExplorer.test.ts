@@ -7,6 +7,7 @@ import {
   formatResponseBody,
   getFallbackOperationsForService,
   modelBundleToExplorerSpec,
+  unwrapProxyInvokeResponse,
   validateOperationInput,
   type SmithyModelBundle,
 } from './ApiExplorer.js';
@@ -148,5 +149,30 @@ describe('ApiExplorer helpers', () => {
     const fallbackOffline = await fetchServiceModelSpec('sqs', undefined, offlineFetch as unknown as typeof fetch);
     expect(fallbackOffline.source).toBe('fallback');
     expect(fallbackOffline.spec.serviceId).toBe('SQS');
+  });
+
+  it('unwraps /api/proxy/invoke envelopes so upstream 4xx/5xx errors surface real status', () => {
+    const errRaw = JSON.stringify({
+      ok: false,
+      status: 404,
+      error: { code: 'ResourceNotFoundException', message: 'Table not found' },
+      headers: { 'content-type': 'application/json', 'x-amzn-requestid': 'req-123' },
+    });
+    const errRes = unwrapProxyInvokeResponse(200, errRaw, { 'content-type': 'application/json' }, 15);
+    expect(errRes.status).toBe(404);
+    expect(errRes.headers['x-amzn-requestid']).toBe('req-123');
+    expect(errRes.body).toContain('ResourceNotFoundException');
+    expect(errRes.diagnosis).toContain('Not Found (404)');
+
+    const okRaw = JSON.stringify({
+      ok: true,
+      status: 200,
+      data: { TableNames: ['orders'] },
+      headers: { 'content-type': 'application/json' },
+    });
+    const okRes = unwrapProxyInvokeResponse(200, okRaw, { 'content-type': 'application/json' }, 8);
+    expect(okRes.status).toBe(200);
+    expect(okRes.diagnosis).toBeNull();
+    expect(JSON.parse(okRes.body)).toEqual({ TableNames: ['orders'] });
   });
 });

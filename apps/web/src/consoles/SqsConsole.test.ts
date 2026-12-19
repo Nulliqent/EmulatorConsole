@@ -27,13 +27,15 @@ describe('SQS console helpers', () => {
     expect(() => parseSeedMessagesJson('{bad-json')).toThrow();
   });
 
-  it('posts SQS operations to /api/proxy/invoke and returns output', async () => {
+  it('posts SQS operations to /api/proxy/invoke and unwraps data envelope', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue({
       ok: true,
       status: 200,
       json: async () => ({
+        ok: true,
         status: 200,
-        output: { QueueUrls: ['https://127.0.0.1:4566/000000000000/test-q'] },
+        data: { QueueUrls: ['https://127.0.0.1:4566/000000000000/test-q'] },
+        headers: {},
       }),
     } as Response);
 
@@ -60,7 +62,7 @@ describe('SQS console helpers', () => {
     });
   });
 
-  it('throws on proxy HTTP errors and SQS operation errors', async () => {
+  it('throws on proxy HTTP errors, SQS error objects, and ok:false / status>=400 envelopes', async () => {
     const httpErrFetch = vi.fn<typeof fetch>().mockResolvedValue({
       ok: false,
       status: 502,
@@ -75,12 +77,29 @@ describe('SQS console helpers', () => {
       ok: true,
       status: 200,
       json: async () => ({
+        ok: false,
+        status: 400,
         error: { code: 'QueueDoesNotExist', message: 'Queue not found' },
+        headers: {},
       }),
     } as Response);
 
     await expect(
       invokeSqs(4566, 'us-east-1', 'PurgeQueue', { QueueUrl: 'missing' }, sqsErrFetch),
     ).rejects.toThrow('Queue not found');
+
+    const statusOnlyErrFetch = vi.fn<typeof fetch>().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: false,
+        status: 403,
+        headers: {},
+      }),
+    } as Response);
+
+    await expect(
+      invokeSqs(4566, 'us-east-1', 'ListQueues', {}, statusOnlyErrFetch),
+    ).rejects.toThrow('HTTP 403');
   });
 });

@@ -7,6 +7,7 @@ export const DEFAULT_TAP_PORT = 9298;
 export const DEFAULT_MAX_ENTRIES = 500;
 export const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
 export const MAX_COLLECT_BYTES = 16 * 1024 * 1024;
+export const DEFAULT_UPSTREAM_TIMEOUT_MS = 30_000;
 
 export type TrafficFilter = 'all' | 'errors' | '501';
 
@@ -44,6 +45,7 @@ export interface TrafficTapStartOptions {
   targetProtocol?: 'http' | 'https';
   maxEntries?: number;
   emulatorHomeDir?: string;
+  upstreamTimeoutMs?: number;
 }
 
 export interface TrafficQueryOptions {
@@ -85,6 +87,10 @@ export function redactHeaders(headers: IncomingHttpHeaders | Record<string, stri
     const value = Array.isArray(rawValue) ? rawValue.join(', ') : String(rawValue);
 
     if (key === 'authorization' && value.startsWith('AWS4-HMAC-SHA256')) {
+      if (!/Credential=[^/,\s]+\//i.test(value)) {
+        result[key] = '[REDACTED]';
+        continue;
+      }
       result[key] = value
         .replace(/Credential=[^/,\s]+\//i, 'Credential=[REDACTED]/')
         .replace(/Signature=[0-9a-fA-F]+/i, 'Signature=[REDACTED]');
@@ -112,7 +118,66 @@ const ALWAYS_REDACTED_KEYS = new Set([
   'secretbinary',
   'secretaccesskey',
   'sessiontoken',
+  'securitytoken',
+  'password',
+  'clientsecret',
+  'privatekey',
+  'plaintext',
 ]);
+
+const REDACTED_QUERY_PARAMS = new Set([
+  'x-amz-credential',
+  'x-amz-security-token',
+  'x-amz-signature',
+  'awsaccesskeyid',
+  'signature',
+  'sessiontoken',
+]);
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Redacts sensitive SigV4 and credential query parameters from a request path
+ * before storing or broadcasting it in traffic entries.
+ */
+export function redactPath(rawPath: string): string {
+  const qIdx = rawPath.indexOf('?');
+  if (qIdx === -1) return rawPath;
+  const pathname = rawPath.slice(0, qIdx);
+  const queryPart = rawPath.slice(qIdx + 1);
+  const hashIdx = queryPart.indexOf('#');
+  const queryString = hashIdx === -1 ? queryPart : queryPart.slice(0, hashIdx);
+  const hash = hashIdx === -1 ? '' : queryPart.slice(hashIdx);
+
+  if (!queryString) return rawPath;
+
+  const redactedPairs = queryString.split('&').map((pair) => {
+    const eqIdx = pair.indexOf('=');
+    const rawKey = eqIdx === -1 ? pair : pair.slice(0, eqIdx);
+    const decodedKey = safeDecodeURIComponent(rawKey).toLowerCase();
+    if (REDACTED_QUERY_PARAMS.has(decodedKey)) {
+      return `${rawKey}=[REDACTED]`;
+    }
+    return pair;
+  });
+
+  return `${pathname}?${redactedPairs.join('&')}${hash}`;
+}
+
+function stripHopByHopHeaders(headers: IncomingHttpHeaders): http.OutgoingHttpHeaders {
+  const out: http.OutgoingHttpHeaders = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (HOP_BY_HOP_HEADERS.has(key.toLowerCase())) continue;
+    out[key] = value;
+  }
+  return out;
+}
 
 const SSM_OPERATIONS = new Set([
   'putparameter',
@@ -175,7 +240,7 @@ function maskJsonLikeFields(text: string, keyPattern: string): string {
 
 function maskXmlFields(text: string, keyPattern: string): string {
   const re = new RegExp(
-    `(<(?:[\\w.-]+:)?(?:${keyPattern})(?:\\s[^>]*)?>)([^<]*)(</(?:[\\w.-]+:)?(?:${keyPattern})>|$)`,
+    `(<(?:[\\w.-]+:)?(?:${keyPattern})(?:\\s[^>]*)?>)(<!\\[CDATA\\[[\\s\\S]*?(?:\\]\\]>|$)|[^<]*)(</(?:[\\w.-]+:)?(?:${keyPattern})>|$)`,
     'gi',
   );
   return text.replace(re, '$1[REDACTED]$3');
@@ -250,12 +315,12 @@ export function extractOperationHints(
 
   if (!operationHint && requestPath) {
     const actionMatch = requestPath.match(/[?&]Action=([^&#]+)/i);
-    if (actionMatch) operationHint = decodeURIComponent(actionMatch[1]);
+    if (actionMatch) operationHint = safeDecodeURIComponent(actionMatch[1]);
   }
 
   if (!operationHint && formBody) {
     const actionMatch = formBody.match(/(?:^|&)Action=([^&#]+)/i);
-    if (actionMatch) operationHint = decodeURIComponent(actionMatch[1]);
+    if (actionMatch) operationHint = safeDecodeURIComponent(actionMatch[1]);
   }
 
   return { serviceHint, operationHint };
@@ -347,6 +412,7 @@ export class TrafficTapManager {
   private targetPort: number | null = null;
   private targetProtocol: 'http' | 'https' = 'https';
   private maxEntries = DEFAULT_MAX_ENTRIES;
+  private upstreamTimeoutMs = DEFAULT_UPSTREAM_TIMEOUT_MS;
   private emulatorHomeDir: string | undefined;
   private entries: TrafficEntry[] = [];
   private nextId = 1;
@@ -397,6 +463,7 @@ export class TrafficTapManager {
     };
     return this.pushEntry({
       ...partial,
+      path: redactPath(partial.path),
       requestBody: redactPayload(partial.requestBody, redactOpts),
       responseBody: redactPayload(partial.responseBody, redactOpts),
     });
@@ -439,19 +506,24 @@ export class TrafficTapManager {
       connection: 'keep-alive',
     });
 
-    res.write(formatSseEvent('status', this.getStatus()));
+    const safeWrite = (chunk: string) => {
+      if (res.destroyed || res.writableEnded) return;
+      res.write(chunk);
+    };
+
+    safeWrite(formatSseEvent('status', this.getStatus()));
     for (const entry of this.getEntries({ filter })) {
-      res.write(formatSseEvent('entry', entry, entry.id));
+      safeWrite(formatSseEvent('entry', entry, entry.id));
     }
 
     const unsubEntry = this.subscribe((entry) => {
       if (matchesTrafficFilter(entry, filter)) {
-        res.write(formatSseEvent('entry', entry, entry.id));
+        safeWrite(formatSseEvent('entry', entry, entry.id));
       }
     });
 
     const unsubClear = this.subscribeClear(() => {
-      res.write(formatSseEvent('clear', { cleared: true }));
+      safeWrite(formatSseEvent('clear', { cleared: true }));
     });
 
     const cleanup = () => {
@@ -480,9 +552,19 @@ export class TrafficTapManager {
     this.targetPort = targetPort;
     this.targetProtocol = targetProtocol;
     this.emulatorHomeDir = options.emulatorHomeDir;
+    this.upstreamTimeoutMs =
+      options.upstreamTimeoutMs !== undefined && options.upstreamTimeoutMs > 0
+        ? options.upstreamTimeoutMs
+        : DEFAULT_UPSTREAM_TIMEOUT_MS;
 
     const server = http.createServer((req, res) => {
-      void this.handleProxyRequest(req, res);
+      void this.handleProxyRequest(req, res).catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!res.headersSent && !res.destroyed) {
+          res.writeHead(500, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ message }));
+        }
+      });
     });
 
     await new Promise<void>((resolve, reject) => {
@@ -556,11 +638,8 @@ export class TrafficTapManager {
     const redactedReqHeaders = redactHeaders(req.headers);
     const method = req.method ?? 'GET';
 
-    const forwardHeaders: http.OutgoingHttpHeaders = {};
-    for (const [key, value] of Object.entries(req.headers)) {
-      if (HOP_BY_HOP_HEADERS.has(key.toLowerCase())) continue;
-      forwardHeaders[key] = value;
-    }
+    const redactedPath = redactPath(path);
+    const forwardHeaders = stripHopByHopHeaders(req.headers);
     forwardHeaders.host = `127.0.0.1:${targetPort}`;
     forwardHeaders['content-length'] = String(reqRaw.length);
 
@@ -582,6 +661,7 @@ export class TrafficTapManager {
     };
 
     const transport = this.targetProtocol === 'https' ? https : http;
+    let timedOut = false;
 
     const upstreamReq = transport.request(requestOptions, async (upstreamRes) => {
       try {
@@ -589,7 +669,9 @@ export class TrafficTapManager {
         const status = upstreamRes.statusCode ?? 502;
         const durationMs = Date.now() - startedAt;
 
-        res.writeHead(status, upstreamRes.headers);
+        const outResHeaders = stripHopByHopHeaders(upstreamRes.headers);
+        outResHeaders['content-length'] = String(resRaw.length);
+        res.writeHead(status, outResHeaders);
         res.end(resRaw);
 
         const resContentType =
@@ -605,7 +687,7 @@ export class TrafficTapManager {
         this.pushEntry({
           timestamp: new Date(startedAt).toISOString(),
           method,
-          path,
+          path: redactedPath,
           status,
           durationMs,
           requestHeaders: redactedReqHeaders,
@@ -626,7 +708,7 @@ export class TrafficTapManager {
         this.pushEntry({
           timestamp: new Date(startedAt).toISOString(),
           method,
-          path,
+          path: redactedPath,
           status: 502,
           durationMs: Date.now() - startedAt,
           requestHeaders: redactedReqHeaders,
@@ -642,17 +724,24 @@ export class TrafficTapManager {
       }
     });
 
+    upstreamReq.setTimeout(this.upstreamTimeoutMs, () => {
+      timedOut = true;
+      const timeoutMsg = `Traffic tap upstream timeout after ${this.upstreamTimeoutMs}ms`;
+      upstreamReq.destroy(new Error(timeoutMsg));
+    });
+
     upstreamReq.on('error', (err) => {
       const message = err instanceof Error ? err.message : String(err);
-      if (!res.headersSent) {
-        res.writeHead(502, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ message: `Traffic tap upstream error: ${message}` }));
+      const status = timedOut ? 504 : 502;
+      if (!res.headersSent && !res.destroyed) {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ message: timedOut ? message : `Traffic tap upstream error: ${message}` }));
       }
       this.pushEntry({
         timestamp: new Date(startedAt).toISOString(),
         method,
-        path,
-        status: 502,
+        path: redactedPath,
+        status,
         durationMs: Date.now() - startedAt,
         requestHeaders: redactedReqHeaders,
         responseHeaders: {},

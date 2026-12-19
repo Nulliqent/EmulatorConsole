@@ -15,6 +15,15 @@ CONSOLE_UI_URL="http://127.0.0.1:3000/"
 MAX_ATTEMPTS="${SMOKE_MAX_ATTEMPTS:-30}"
 SLEEP_SECONDS="${SMOKE_SLEEP_SECONDS:-2}"
 
+if ! [[ "$MAX_ATTEMPTS" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: SMOKE_MAX_ATTEMPTS must be a non-negative integer (got '$MAX_ATTEMPTS')." >&2
+  exit 2
+fi
+if ! [[ "$SLEEP_SECONDS" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: SMOKE_SLEEP_SECONDS must be a non-negative integer (got '$SLEEP_SECONDS')." >&2
+  exit 2
+fi
+
 NO_UP=0
 TEARDOWN=0
 STARTED_STACK=0

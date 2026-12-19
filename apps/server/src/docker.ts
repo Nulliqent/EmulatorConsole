@@ -11,10 +11,14 @@ const CONTAINER_ID_RE = /^[a-f0-9]{12,64}$/i;
 const ALLOWED_LABELS: ReadonlyArray<readonly [string, string]> = [
   ['com.emulator-console.service', 'aws-emulator'],
   ['org.aws-emulator.managed', 'true'],
-  ['app', 'aws-emulator'],
 ];
 
-const ALLOWED_IMAGE_RE = /(?:^|\/)aws-emulator$/;
+const ALLOWED_IMAGE_REPOS = new Set([
+  'ghcr.io/aws/aws-emulator',
+  'public.ecr.aws/aws-emulator/aws-emulator',
+  'aws/aws-emulator',
+  'aws-emulator',
+]);
 
 export class DockerError extends Error {
   readonly statusCode: number;
@@ -92,7 +96,7 @@ export function isAllowedEmulatorContainer(container: ContainerIdentity): boolea
 
   if (typeof container.image === 'string' && container.image.length > 0) {
     const repo = stripImageTagAndDigest(container.image.trim().toLowerCase());
-    return ALLOWED_IMAGE_RE.test(repo);
+    return ALLOWED_IMAGE_REPOS.has(repo);
   }
 
   return false;
@@ -233,6 +237,14 @@ function mapContainerSummary(raw: RawDockerContainerListItem): DockerContainerSu
   };
 }
 
+function parseDockerJson(body: Buffer): unknown {
+  try {
+    return JSON.parse(body.toString('utf8')) as unknown;
+  } catch {
+    throw new DockerError(502, 'Invalid JSON response from Docker Engine API');
+  }
+}
+
 /**
  * List existing containers on the Docker Unix socket that match the `aws-emulator` allowlist.
  */
@@ -249,7 +261,7 @@ export async function listDockerContainers(
     throw new DockerError(502, `Docker API returned HTTP ${res.status} while listing containers`);
   }
 
-  const parsed = JSON.parse(res.body.toString('utf8')) as unknown;
+  const parsed = parseDockerJson(res.body);
   if (!Array.isArray(parsed)) {
     return [];
   }
@@ -305,7 +317,7 @@ async function inspectAllowedContainer(
     throw new DockerError(502, `Docker API returned HTTP ${res.status} inspecting container`);
   }
 
-  const inspected = JSON.parse(res.body.toString('utf8')) as RawDockerInspect;
+  const inspected = parseDockerJson(res.body) as RawDockerInspect;
   const image = inspected.Config?.Image ?? '';
   const labels = inspected.Config?.Labels;
   if (!isAllowedEmulatorContainer({ image, labels })) {
@@ -329,16 +341,18 @@ export async function runDockerContainerAction(
 ): Promise<{ id: string; action: DockerLifecycleAction; ok: true }> {
   const validId = assertValidContainerId(containerId);
   const inspected = await inspectAllowedContainer(validId, socketPath);
+  const resolvedId =
+    inspected.Id && isValidContainerId(inspected.Id) ? inspected.Id : validId;
 
   if (action === 'start' && inspected.State?.Running) {
-    throw new DockerError(409, `Container "${validId}" is already running`);
+    throw new DockerError(409, `Container "${resolvedId}" is already running`);
   }
 
   const method = action === 'remove' ? 'DELETE' : 'POST';
   const path =
     action === 'remove'
-      ? `/containers/${validId}`
-      : `/containers/${validId}/${action}`;
+      ? `/containers/${resolvedId}`
+      : `/containers/${resolvedId}/${action}`;
 
   const res = await dockerRequest({
     socketPath,
@@ -348,13 +362,13 @@ export async function runDockerContainerAction(
 
   // 204 success, 304 already stopped/started (not modified).
   if (res.status === 204 || res.status === 304 || (res.status >= 200 && res.status < 300)) {
-    return { id: validId, action, ok: true };
+    return { id: resolvedId, action, ok: true };
   }
   if (res.status === 404) {
-    throw new DockerError(404, `Container "${validId}" not found`);
+    throw new DockerError(404, `Container "${resolvedId}" not found`);
   }
   if (res.status === 409) {
-    throw new DockerError(409, `Container "${validId}" cannot perform "${action}" in its current state`);
+    throw new DockerError(409, `Container "${resolvedId}" cannot perform "${action}" in its current state`);
   }
   throw new DockerError(502, `Docker API returned HTTP ${res.status} for action "${action}"`);
 }
@@ -418,16 +432,18 @@ export async function getDockerContainerLogs(
   const maxBytes = opts.maxBytes ?? MAX_DOCKER_LOG_BYTES;
 
   const inspected = await inspectAllowedContainer(validId, socketPath);
+  const resolvedId =
+    inspected.Id && isValidContainerId(inspected.Id) ? inspected.Id : validId;
   const res = await dockerRequest({
     socketPath,
     method: 'GET',
-    path: `/containers/${validId}/logs?stdout=1&stderr=1&tail=${tail}&timestamps=1`,
+    path: `/containers/${resolvedId}/logs?stdout=1&stderr=1&tail=${tail}&timestamps=1`,
     maxBytes,
     truncateOnLimit: true,
   });
 
   if (res.status === 404) {
-    throw new DockerError(404, `Container "${validId}" not found`);
+    throw new DockerError(404, `Container "${resolvedId}" not found`);
   }
   if (res.status < 200 || res.status >= 300) {
     throw new DockerError(502, `Docker API returned HTTP ${res.status} fetching logs`);
@@ -437,7 +453,7 @@ export async function getDockerContainerLogs(
   const logs = isTty ? res.body.toString('utf8') : demuxDockerLogStream(res.body);
 
   return {
-    id: validId,
+    id: resolvedId,
     tail,
     logs,
     truncated: res.truncated,

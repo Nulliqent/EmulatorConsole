@@ -132,13 +132,17 @@ export async function invokeSecurityService<T = Record<string, unknown>>(
     body: JSON.stringify({
       port,
       region,
-      service,
+      service: {
+        ...service,
+        version: service.apiVersion,
+      },
       operationName,
       input: input ?? {},
     }),
   });
 
   const data = (await res.json()) as {
+    ok?: boolean;
     status?: number;
     data?: T;
     output?: T;
@@ -152,6 +156,11 @@ export async function invokeSecurityService<T = Record<string, unknown>>(
   if (data.error) {
     throw new Error(
       data.error.message ?? data.error.code ?? `${service.serviceId} ${operationName} failed`,
+    );
+  }
+  if (data.ok === false || (typeof data.status === 'number' && data.status >= 400)) {
+    throw new Error(
+      data.message ?? `${service.serviceId} ${operationName} failed (HTTP ${data.status ?? 'error'})`,
     );
   }
   return (data.data ?? data.output ?? (data as unknown as T)) as T;
@@ -179,7 +188,7 @@ const SecretsTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
   const [newSecretDesc, setNewSecretDesc] = useState('');
   const [confirmDeleteSecret, setConfirmDeleteSecret] = useState<string | null>(null);
 
-  const loadSecrets = useCallback(async () => {
+  const loadSecrets = useCallback(async (isCancelled?: () => boolean) => {
     setSecretsLoading(true);
     try {
       const out = await invokeSecurityService<{ SecretList?: SecretSummary[] }>(
@@ -189,19 +198,27 @@ const SecretsTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
         'ListSecrets',
         {},
       );
+      if (isCancelled?.()) return;
       setSecrets(out.SecretList ?? []);
     } catch (err) {
+      if (isCancelled?.()) return;
       onBanner({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Failed to list secrets',
       });
     } finally {
-      setSecretsLoading(false);
+      if (!isCancelled?.()) {
+        setSecretsLoading(false);
+      }
     }
   }, [port, region, onBanner]);
 
   useEffect(() => {
-    void loadSecrets();
+    let cancelled = false;
+    void loadSecrets(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
   }, [loadSecrets]);
 
   const handleCreateSecret = async (e: React.FormEvent) => {
@@ -423,7 +440,7 @@ const SsmTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
   );
   const [newParamOverwrite, setNewParamOverwrite] = useState(true);
 
-  const loadParams = useCallback(async () => {
+  const loadParams = useCallback(async (isCancelled?: () => boolean) => {
     setParamsLoading(true);
     try {
       const out = await invokeSecurityService<{ Parameters?: ParameterSummary[] }>(
@@ -433,19 +450,27 @@ const SsmTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
         'DescribeParameters',
         {},
       );
+      if (isCancelled?.()) return;
       setParams(out.Parameters ?? []);
     } catch (err) {
+      if (isCancelled?.()) return;
       onBanner({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Failed to list SSM parameters',
       });
     } finally {
-      setParamsLoading(false);
+      if (!isCancelled?.()) {
+        setParamsLoading(false);
+      }
     }
   }, [port, region, onBanner]);
 
   useEffect(() => {
-    void loadParams();
+    let cancelled = false;
+    void loadParams(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
   }, [loadParams]);
 
   const handlePutParam = async (e: React.FormEvent) => {
@@ -634,7 +659,7 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function extractQueryList<T>(
+export function extractQueryList<T>(
   payload: unknown,
   responseKey: string,
   resultKey: string,
@@ -653,7 +678,7 @@ function extractQueryList<T>(
   return [];
 }
 
-function extractCallerIdentity(payload: unknown): CallerIdentity | null {
+export function extractCallerIdentity(payload: unknown): CallerIdentity | null {
   const root = asRecord(payload);
   if (!root) return null;
   const wrapped = asRecord(root.GetCallerIdentityResponse);
@@ -671,7 +696,7 @@ const IamStsTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
   const [policies, setPolicies] = useState<IamPolicySummary[]>([]);
   const [iamLoading, setIamLoading] = useState(false);
 
-  const loadIamAndSts = useCallback(async () => {
+  const loadIamAndSts = useCallback(async (isCancelled?: () => boolean) => {
     setIamLoading(true);
     try {
       const [idRes, rolesRes, usersRes, policiesRes] = await Promise.allSettled([
@@ -680,6 +705,8 @@ const IamStsTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
         invokeSecurityService<unknown>(port, region, IAM_SERVICE_MODEL, 'ListUsers', {}),
         invokeSecurityService<unknown>(port, region, IAM_SERVICE_MODEL, 'ListPolicies', {}),
       ]);
+
+      if (isCancelled?.()) return;
 
       if (idRes.status === 'fulfilled') {
         setIdentity(extractCallerIdentity(idRes.value));
@@ -728,12 +755,18 @@ const IamStsTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
         });
       }
     } finally {
-      setIamLoading(false);
+      if (!isCancelled?.()) {
+        setIamLoading(false);
+      }
     }
   }, [port, region, onBanner]);
 
   useEffect(() => {
-    void loadIamAndSts();
+    let cancelled = false;
+    void loadIamAndSts(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
   }, [loadIamAndSts]);
 
   return (

@@ -103,6 +103,7 @@ export async function invokeSqs<T = Record<string, unknown>>(
   });
 
   const data = (await res.json()) as {
+    ok?: boolean;
     status?: number;
     data?: T;
     output?: T;
@@ -115,6 +116,11 @@ export async function invokeSqs<T = Record<string, unknown>>(
   }
   if (data.error) {
     throw new Error(data.error.message ?? data.error.code ?? `SQS ${operationName} failed`);
+  }
+  if (data.ok === false || (typeof data.status === 'number' && data.status >= 400)) {
+    throw new Error(
+      data.message ?? `SQS ${operationName} failed (HTTP ${data.status ?? 'error'})`,
+    );
   }
   return (data.data ?? data.output ?? (data as unknown as T)) as T;
 }

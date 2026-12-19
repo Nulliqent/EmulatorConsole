@@ -1,10 +1,10 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
-import { resolveModelBundle } from './models.js';
+import { MAX_MODEL_BUNDLE_BYTES, resolveModelBundle } from './models.js';
 
 async function withMockDockerSocket<T>(
   handler: (req: IncomingMessage, res: ServerResponse) => void,
@@ -272,6 +272,29 @@ describe('@emulator-console/server', () => {
 
       expect(res.statusCode).toBe(500);
       expect(res.json()).toMatchObject({ error: 'ModelLoadError' });
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects oversized model bundles exceeding MAX_MODEL_BUNDLE_BYTES', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ec-models-'));
+    const hugePath = join(dir, 'huge.json');
+    writeFileSync(hugePath, '{}');
+    truncateSync(hugePath, MAX_MODEL_BUNDLE_BYTES + 1);
+
+    const app = buildApp({ modelsDir: dir });
+    try {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/models/huge',
+      });
+      expect(res.statusCode).toBe(500);
+      expect(res.json()).toMatchObject({
+        error: 'ModelLoadError',
+        message: expect.stringContaining('exceeds maximum allowed size'),
+      });
     } finally {
       await app.close();
       rmSync(dir, { recursive: true, force: true });

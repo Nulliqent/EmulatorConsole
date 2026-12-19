@@ -13,6 +13,7 @@ import {
   extractOperationHints,
   formatSseEvent,
   redactHeaders,
+  redactPath,
   redactPayload,
 } from './traffic.js';
 
@@ -44,6 +45,34 @@ describe('redactHeaders', () => {
     expect(redacted.cookie).toBe('[REDACTED]');
     expect(redacted['content-type']).toBe('application/x-amz-json-1.0');
     expect(redacted['x-amz-target']).toBe('DynamoDB_20120810.ListTables');
+  });
+
+  it('falls back to [REDACTED] for malformed AWS4-HMAC-SHA256 Authorization headers', () => {
+    const redacted = redactHeaders({
+      Authorization: 'AWS4-HMAC-SHA256 malformed-header-without-credential-slash',
+    });
+    expect(redacted.authorization).toBe('[REDACTED]');
+  });
+});
+
+describe('redactPath', () => {
+  it('redacts sensitive query parameters case-insensitively while preserving safe params', () => {
+    const raw =
+      '/?list-type=2&X-Amz-Credential=AKIAEXAMPLE%2F20261219%2Fus-east-1%2Fs3%2Faws4_request&x-amz-security-token=tok&X-Amz-Signature=deadbeef&AWSAccessKeyId=AKIA2&signature=sig2&SessionToken=sess2';
+    const redacted = redactPath(raw);
+    expect(redacted).toContain('list-type=2');
+    expect(redacted).toContain('X-Amz-Credential=[REDACTED]');
+    expect(redacted).toContain('x-amz-security-token=[REDACTED]');
+    expect(redacted).toContain('X-Amz-Signature=[REDACTED]');
+    expect(redacted).toContain('AWSAccessKeyId=[REDACTED]');
+    expect(redacted).toContain('signature=[REDACTED]');
+    expect(redacted).toContain('SessionToken=[REDACTED]');
+    expect(redacted).not.toContain('AKIAEXAMPLE');
+    expect(redacted).not.toContain('deadbeef');
+    expect(redacted).not.toContain('AKIA2');
+    expect(redacted).not.toContain('sig2');
+    expect(redacted).not.toContain('sess2');
+    expect(redactPath('/plain/path')).toBe('/plain/path');
   });
 });
 
@@ -193,6 +222,32 @@ describe('redactPayload', () => {
     expect(redactPayload(raw, { serviceHint: 'dynamodb', operationHint: 'ListTables' })).toBe(raw);
     expect(redactPayload('')).toBe('');
   });
+
+  it('masks XML CDATA secret values and expanded sensitive keys', () => {
+    const xml =
+      '<GetSecretValueResponse><SecretString><![CDATA[cdata<secret>value]]></SecretString></GetSecretValueResponse>';
+    const redactedXml = redactPayload(xml);
+    expect(redactedXml).toContain('<SecretString>[REDACTED]</SecretString>');
+    expect(redactedXml).not.toContain('cdata<secret>value');
+
+    const json = JSON.stringify({
+      SecurityToken: 'sec-tok',
+      Password: 'pw',
+      ClientSecret: 'cs',
+      PrivateKey: 'pk',
+      Plaintext: 'pt',
+      SafeField: 'visible',
+    });
+    const parsed = JSON.parse(redactPayload(json)) as Record<string, string>;
+    expect(parsed).toEqual({
+      SecurityToken: '[REDACTED]',
+      Password: '[REDACTED]',
+      ClientSecret: '[REDACTED]',
+      PrivateKey: '[REDACTED]',
+      Plaintext: '[REDACTED]',
+      SafeField: 'visible',
+    });
+  });
 });
 
 describe('extractOperationHints & formatSseEvent', () => {
@@ -208,6 +263,13 @@ describe('extractOperationHints & formatSseEvent', () => {
   it('formats SSE events cleanly', () => {
     const frame = formatSseEvent('entry', { id: 7, status: 200 }, 7);
     expect(frame).toBe('id: 7\nevent: entry\ndata: {"id":7,"status":200}\n\n');
+  });
+
+  it('does not throw on malformed percent-encoding in Action hint', () => {
+    expect(() =>
+      extractOperationHints({}, '/?Action=%E0%A4%A'),
+    ).not.toThrow();
+    expect(extractOperationHints({}, '/?Action=%E0%A4%A').operationHint).toBe('%E0%A4%A');
   });
 });
 
@@ -595,5 +657,100 @@ describe('TrafficTapManager', () => {
     // Same redacted values emitted to subscribers / SSE
     expect(streamedEntries[0].requestBody).not.toContain('top-secret-');
     expect(streamedEntries[1].responseBody).not.toContain('live-xml-secret-key');
+  });
+
+  it('forwards raw query string upstream while storing redacted path and stripping response hop-by-hop headers', async () => {
+    let upstreamUrl = '';
+    const target = http.createServer((req, res) => {
+      upstreamUrl = req.url ?? '';
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'transfer-encoding': 'chunked',
+        'keep-alive': 'timeout=999',
+        te: 'trailers',
+        trailer: 'x-checksum',
+      });
+      res.end('{"ok":true}');
+    });
+    await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+    const targetAddr = target.address();
+    if (!targetAddr || typeof targetAddr === 'string') throw new Error('Expected TCP address');
+    serversToClose.push(() => new Promise<void>((resolve) => target.close(() => resolve())));
+
+    const tap = new TrafficTapManager();
+    const status = await tap.start({
+      tapPort: 0,
+      targetPort: targetAddr.port,
+      targetProtocol: 'http',
+    });
+    serversToClose.push(() => tap.stop());
+
+    const rawPath = '/?X-Amz-Signature=deadbeef1234&Action=ListBuckets&%E0%A4%A';
+    const res = await new Promise<{ statusCode?: number; headers: http.IncomingHttpHeaders }>((resolve, reject) => {
+      const req = http.request(
+        { hostname: '127.0.0.1', port: status.tapPort, path: rawPath, method: 'GET' },
+        (incoming) => {
+          incoming.resume();
+          incoming.on('end', () => resolve({ statusCode: incoming.statusCode, headers: incoming.headers }));
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['keep-alive']).not.toBe('timeout=999');
+    expect(res.headers.te).toBeUndefined();
+    expect(res.headers.trailer).toBeUndefined();
+    expect(res.headers['transfer-encoding']).toBeUndefined();
+    expect(res.headers['content-length']).toBe(String('{"ok":true}'.length));
+    expect(upstreamUrl).toBe(rawPath);
+    expect(tap.getEntries()[0].path).toContain('X-Amz-Signature=[REDACTED]');
+    expect(tap.getEntries()[0].path).not.toContain('deadbeef1234');
+  });
+
+  it('returns 504 when upstream request times out', async () => {
+    const target = http.createServer((_req, _res) => {
+      // Intentionally never respond
+    });
+    await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+    const targetAddr = target.address();
+    if (!targetAddr || typeof targetAddr === 'string') throw new Error('Expected TCP address');
+    serversToClose.push(() => new Promise<void>((resolve) => target.close(() => resolve())));
+
+    const tap = new TrafficTapManager();
+    const status = await tap.start({
+      tapPort: 0,
+      targetPort: targetAddr.port,
+      targetProtocol: 'http',
+      upstreamTimeoutMs: 50,
+    });
+    serversToClose.push(() => tap.stop());
+
+    const res = await fetch(`http://127.0.0.1:${status.tapPort}/slow`);
+    expect(res.status).toBe(504);
+    expect(tap.getEntries()[0].status).toBe(504);
+  });
+
+  it('skips SSE writes when response is destroyed or ended', () => {
+    const tap = new TrafficTapManager();
+    const writes: string[] = [];
+    const mockRes = {
+      destroyed: false,
+      writableEnded: false,
+      writeHead: vi.fn(),
+      write: vi.fn((chunk: string) => {
+        writes.push(chunk);
+        return true;
+      }),
+      on: vi.fn(),
+    } as unknown as http.ServerResponse;
+
+    const cleanup = tap.attachSseStream(mockRes);
+    const initialCount = writes.length;
+    (mockRes as unknown as { destroyed: boolean }).destroyed = true;
+    tap.clear();
+    expect(writes.length).toBe(initialCount);
+    cleanup();
   });
 });

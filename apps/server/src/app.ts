@@ -46,8 +46,7 @@ function sendDockerError(reply: import('fastify').FastifyReply, err: unknown) {
                 : 'DockerError';
     return reply.code(err.statusCode).send({ error: label, message: err.message });
   }
-  const message = err instanceof Error ? err.message : String(err);
-  return reply.code(502).send({ error: 'DockerError', message });
+  return reply.code(502).send({ error: 'DockerError', message: 'Docker operation failed' });
 }
 
 interface RawProxyBody {

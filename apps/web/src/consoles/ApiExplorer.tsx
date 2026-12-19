@@ -50,6 +50,7 @@ export type SmithyModelBundle = {
   serviceId: string;
   endpointPrefix: string;
   protocol: string;
+  version?: string;
   operations: SmithyOperationSummary[];
   shapes?: Record<string, SmithyShapeSummary>;
 };
@@ -461,6 +462,108 @@ function getStatusClass(status: number): string {
   return 'api-explorer__status--danger';
 }
 
+interface ProxyInvokeEnvelope {
+  ok?: boolean;
+  status?: number;
+  data?: unknown;
+  error?: { code?: string; message?: string } | string;
+  headers?: Record<string, string>;
+}
+
+function isProxyInvokeEnvelope(value: unknown): value is ProxyInvokeEnvelope {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.status === 'number' &&
+    (typeof candidate.ok === 'boolean' || 'data' in candidate || 'error' in candidate)
+  );
+}
+
+function formatEnvelopePayload(envelope: ProxyInvokeEnvelope): string {
+  if (envelope.error !== undefined) {
+    return typeof envelope.error === 'string'
+      ? envelope.error
+      : JSON.stringify(envelope.error, null, 2);
+  }
+  if (envelope.data === undefined) return '';
+  return typeof envelope.data === 'string'
+    ? envelope.data
+    : JSON.stringify(envelope.data, null, 2);
+}
+
+function formatRawEnvelopeFallback(rawText: string, httpHeaders: Record<string, string>): string {
+  return formatResponseBody(rawText, httpHeaders['content-type'] ?? '');
+}
+
+export function unwrapProxyInvokeResponse(
+  httpStatus: number,
+  rawText: string,
+  httpHeaders: Record<string, string>,
+  latencyMs: number,
+): ExplorerResponse {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return {
+      status: httpStatus,
+      latencyMs,
+      headers: httpHeaders,
+      body: rawText,
+      formattedBody: formatRawEnvelopeFallback(rawText, httpHeaders),
+      diagnosis: diagnoseError(httpStatus, rawText),
+    };
+  }
+
+  if (!isProxyInvokeEnvelope(parsed)) {
+    return {
+      status: httpStatus,
+      latencyMs,
+      headers: httpHeaders,
+      body: rawText,
+      formattedBody: formatRawEnvelopeFallback(rawText, httpHeaders),
+      diagnosis: diagnoseError(httpStatus, rawText),
+    };
+  }
+
+  const effectiveStatus = parsed.status ?? httpStatus;
+  const headers = parsed.headers && typeof parsed.headers === 'object' ? parsed.headers : httpHeaders;
+  const bodyText = formatEnvelopePayload(parsed);
+  const contentType = headers['content-type'] ?? httpHeaders['content-type'] ?? '';
+  const formattedBody = formatResponseBody(bodyText, contentType);
+
+  return {
+    status: effectiveStatus,
+    latencyMs,
+    headers,
+    body: bodyText,
+    formattedBody,
+    diagnosis: diagnoseError(effectiveStatus, bodyText),
+  };
+}
+
+function buildInvokeServicePayload(
+  spec: ExplorerServiceSpec,
+  bundle: SmithyModelBundle | undefined,
+  selectedOp: ExplorerOperation,
+) {
+  return {
+    serviceShapeId:
+      bundle?.serviceShapeId ?? `com.amazonaws.${spec.endpointPrefix}#${spec.serviceId}`,
+    serviceId: spec.serviceId,
+    endpointPrefix: spec.endpointPrefix,
+    protocol: spec.protocol,
+    ...(bundle?.version ? { version: bundle.version } : {}),
+    operations: [
+      bundle?.operations.find((op) => op.name === selectedOp.name) ?? {
+        name: selectedOp.name,
+        http: { method: selectedOp.method, uri: selectedOp.uri },
+      },
+    ],
+    shapes: bundle?.shapes ?? {},
+  };
+}
+
 export function ApiExplorer({
   serviceId,
   operation: initialOperation,
@@ -571,21 +674,7 @@ export function ApiExplorer({
           region,
           operationName: selectedOp.name,
           input: parsedInput,
-          service: {
-            serviceShapeId:
-              loaded.bundle?.serviceShapeId ??
-              `com.amazonaws.${spec.endpointPrefix}#${spec.serviceId}`,
-            serviceId: spec.serviceId,
-            endpointPrefix: spec.endpointPrefix,
-            protocol: spec.protocol,
-            operations: [
-              loaded.bundle?.operations.find((op) => op.name === selectedOp.name) ?? {
-                name: selectedOp.name,
-                http: { method: selectedOp.method, uri: selectedOp.uri },
-              },
-            ],
-            shapes: loaded.bundle?.shapes ?? {},
-          },
+          service: buildInvokeServicePayload(spec, loaded.bundle, selectedOp),
         }),
       });
 
@@ -595,24 +684,14 @@ export function ApiExplorer({
       res.headers.forEach((value, key) => {
         headersObj[key] = value;
       });
-      const contentType = headersObj['content-type'] ?? '';
-      const formattedBody = formatResponseBody(rawText, contentType);
-      const diagnosis = diagnoseError(res.status, rawText);
-
-      setResponse({
-        status: res.status,
-        latencyMs,
-        headers: headersObj,
-        body: rawText,
-        formattedBody,
-        diagnosis,
-      });
+      const unwrapped = unwrapProxyInvokeResponse(res.status, rawText, headersObj, latencyMs);
+      setResponse(unwrapped);
 
       const entry: ExplorerHistoryEntry = {
         id: `${Date.now()}-${selectedOp.name}`,
         serviceId: spec.serviceId,
         operation: selectedOp.name,
-        status: res.status,
+        status: unwrapped.status,
         latencyMs,
         timestamp: new Date().toISOString(),
         input: parsedInput,

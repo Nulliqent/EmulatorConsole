@@ -1,8 +1,9 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import type { ParsedServiceModel } from '@emulator-console/smithy-core';
 
 const VALID_SERVICE_ID_RE = /^[a-z0-9][a-z0-9-]{0,99}$/i;
+export const MAX_MODEL_BUNDLE_BYTES = 32 * 1024 * 1024;
 
 export type ModelBundleResult =
   | { kind: 'ok'; model: ParsedServiceModel }
@@ -65,6 +66,14 @@ export function resolveModelBundle(rawServiceId: string, modelsDir?: string): Mo
         return {
           kind: 'invalid',
           message: 'Invalid serviceId: path escapes model cache directory',
+        };
+      }
+
+      const stats = statSync(realFile);
+      if (stats.size > MAX_MODEL_BUNDLE_BYTES) {
+        return {
+          kind: 'error',
+          message: `Model bundle for "${serviceId}" exceeds maximum allowed size`,
         };
       }
 
