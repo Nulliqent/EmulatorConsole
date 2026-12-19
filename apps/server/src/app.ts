@@ -12,12 +12,14 @@ import {
   isLoopbackHost,
 } from './proxy.js';
 import { resolveCatalog } from './catalog.js';
+import { normalizeServiceId, resolveModelBundle } from './models.js';
 import { defaultTrafficTap, type TrafficFilter } from './traffic.js';
 import { listEmulatorInstances } from './instances.js';
 
 export interface BuildAppOptions {
   emulatorHomeDir?: string;
   catalogPath?: string;
+  modelsDir?: string;
 }
 
 interface RawProxyBody {
@@ -68,6 +70,26 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
         message: 'Non-loopback Origin header rejected',
       });
     }
+
+    const rawPath = (request.raw.url ?? '').split('?')[0] ?? '';
+    if (rawPath.startsWith('/api/models/')) {
+      const rawSegment = rawPath.slice('/api/models/'.length);
+      let decoded = '';
+      try {
+        decoded = decodeURIComponent(rawSegment);
+      } catch {
+        return reply.code(400).send({
+          error: 'BadRequest',
+          message: 'Invalid serviceId encoding',
+        });
+      }
+      if (!normalizeServiceId(decoded)) {
+        return reply.code(400).send({
+          error: 'BadRequest',
+          message: 'Invalid serviceId: must contain only alphanumeric characters and hyphens',
+        });
+      }
+    }
   });
 
   app.addHook('onSend', async (request, reply, payload) => {
@@ -89,6 +111,23 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   app.get<{ Querystring: { q?: string } }>('/api/catalog', async (request) => {
     return resolveCatalog(options.catalogPath, request.query.q);
   });
+
+  app.get<{ Params: { serviceId: string } }>(
+    '/api/models/:serviceId',
+    async (request, reply) => {
+      const result = resolveModelBundle(request.params.serviceId, options.modelsDir);
+      if (result.kind === 'invalid') {
+        return reply.code(400).send({ error: 'BadRequest', message: result.message });
+      }
+      if (result.kind === 'not_found') {
+        return reply.code(404).send({ error: 'ModelNotFound', message: result.message });
+      }
+      if (result.kind === 'error') {
+        return reply.code(500).send({ error: 'ModelLoadError', message: result.message });
+      }
+      return reply.code(200).send(result.model);
+    },
+  );
 
   app.post<{ Body: RawProxyBody }>('/api/proxy/raw', async (request, reply) => {
     const body = request.body;
