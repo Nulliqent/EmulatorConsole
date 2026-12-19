@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_TAP_PORT,
   buildDebugEnvSnippet,
   filterTrafficEntries,
   formatBodyPreview,
@@ -54,9 +55,13 @@ describe('TrafficInspector helpers', () => {
     expect(filterTrafficEntries(sampleEntries, '501').map((e) => e.id)).toEqual([3]);
   });
 
+  it('defaults Traffic Tap port to 9298 matching docker-compose.yml', () => {
+    expect(DEFAULT_TAP_PORT).toBe(9298);
+  });
+
   it('builds shell debug env snippet for the tap endpoint', () => {
-    const snippet = buildDebugEnvSnippet(9299, 'us-west-2');
-    expect(snippet).toContain('AWS_ENDPOINT_URL="http://127.0.0.1:9299"');
+    const snippet = buildDebugEnvSnippet(DEFAULT_TAP_PORT, 'us-west-2');
+    expect(snippet).toContain('AWS_ENDPOINT_URL="http://127.0.0.1:9298"');
     expect(snippet).toContain('AWS_REGION="us-west-2"');
   });
 
