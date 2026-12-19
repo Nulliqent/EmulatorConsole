@@ -61,14 +61,23 @@ export function parseXml(xml: string): Record<string, unknown> {
     while (pos < cleaned.length && /\s/.test(cleaned[pos])) pos++;
   }
 
-  function parseNode(depth = 0): { name: string; value: unknown } | null {
-    if (depth > MAX_XML_DEPTH) {
-      throw new Error(`XML nesting exceeds max depth of ${MAX_XML_DEPTH}`);
+  function appendChildNode(
+    children: Record<string, unknown>,
+    child: { name: string; value: unknown },
+  ): void {
+    if (child.name in children) {
+      const existing = children[child.name];
+      if (Array.isArray(existing)) {
+        existing.push(child.value);
+      } else {
+        children[child.name] = [existing, child.value];
+      }
+    } else {
+      children[child.name] = child.value;
     }
-    skipWs();
-    if (pos >= cleaned.length || cleaned[pos] !== '<') return null;
-    if (cleaned.startsWith('</', pos)) return null;
+  }
 
+  function parseOpeningTag(): { tagName: string; selfClosing: boolean } | null {
     const gt = cleaned.indexOf('>', pos);
     if (gt < 0) return null;
 
@@ -82,11 +91,24 @@ export function parseXml(xml: string): Record<string, unknown> {
     if (FORBIDDEN_KEYS.has(tagName)) {
       throw new Error(`Forbidden XML tag name: ${tagName}`);
     }
+    return { tagName, selfClosing };
+  }
 
-    if (selfClosing) {
-      return { name: tagName, value: '' };
+  function parseNode(depth = 0): { name: string; value: unknown } | null {
+    if (depth > MAX_XML_DEPTH) {
+      throw new Error(`XML nesting exceeds max depth of ${MAX_XML_DEPTH}`);
+    }
+    skipWs();
+    if (pos >= cleaned.length || cleaned[pos] !== '<') return null;
+    if (cleaned.startsWith('</', pos)) return null;
+
+    const open = parseOpeningTag();
+    if (!open) return null;
+    if (open.selfClosing) {
+      return { name: open.tagName, value: '' };
     }
 
+    const { tagName } = open;
     const children: Record<string, unknown> = {};
     let hasChildren = false;
     let text = '';
@@ -109,16 +131,7 @@ export function parseXml(xml: string): Record<string, unknown> {
         const child = parseNode(depth + 1);
         if (child) {
           hasChildren = true;
-          if (child.name in children) {
-            const existing = children[child.name];
-            if (Array.isArray(existing)) {
-              existing.push(child.value);
-            } else {
-              children[child.name] = [existing, child.value];
-            }
-          } else {
-            children[child.name] = child.value;
-          }
+          appendChildNode(children, child);
           continue;
         }
       }

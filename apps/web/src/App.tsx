@@ -79,6 +79,26 @@ const ServiceConsoleRouter = ({ serviceId, port, region }: ServiceConsoleRouterP
   }
 };
 
+interface CliDrawerProps {
+  workspaceMode: WorkspaceMode;
+  cliPrefix: string;
+}
+
+const CliDrawer = ({ workspaceMode, cliPrefix }: CliDrawerProps) => (
+  <section
+    className={`ec-cli-drawer${workspaceMode === 'cli' ? ' is-full' : ''}`}
+    aria-label="AWS CLI Console"
+  >
+    <div className="ec-cli-bar">
+      <span>AWS CLI · https://127.0.0.1:9297</span>
+      <span>{workspaceMode === 'cli' ? 'Full' : 'Split'}</span>
+    </div>
+    <div className="ec-cli-body">
+      $ aws {cliPrefix} --endpoint-url https://127.0.0.1:9297
+    </div>
+  </section>
+);
+
 export const App = () => {
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('ui');
@@ -351,18 +371,10 @@ export const App = () => {
           )}
 
           {showCliDrawer && (
-            <section
-              className={`ec-cli-drawer${workspaceMode === 'cli' ? ' is-full' : ''}`}
-              aria-label="AWS CLI Console"
-            >
-              <div className="ec-cli-bar">
-                <span>AWS CLI · https://127.0.0.1:9297</span>
-                <span>{workspaceMode === 'cli' ? 'Full' : 'Split'}</span>
-              </div>
-              <div className="ec-cli-body">
-                $ aws {activeService?.cliPrefix ?? 's3'} --endpoint-url https://127.0.0.1:9297
-              </div>
-            </section>
+            <CliDrawer
+              workspaceMode={workspaceMode}
+              cliPrefix={activeService?.cliPrefix ?? 's3'}
+            />
           )}
         </div>
       </div>

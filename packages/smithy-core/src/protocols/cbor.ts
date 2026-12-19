@@ -155,6 +155,48 @@ class CborDecoder {
     throw new Error(`Unsupported CBOR additional info: ${additional}`);
   }
 
+  private decodeArray(additional: number, depth: number): unknown[] {
+    const len = this.readLength(additional);
+    this.assertAvailable(len);
+    const arr: unknown[] = [];
+    for (let i = 0; i < len; i++) arr.push(this.decode(depth + 1));
+    return arr;
+  }
+
+  private decodeMap(additional: number, depth: number): Record<string, unknown> {
+    const len = this.readLength(additional);
+    this.assertAvailable(len * 2);
+    const obj: Record<string, unknown> = {};
+    for (let i = 0; i < len; i++) {
+      const key = String(this.decode(depth + 1));
+      if (FORBIDDEN_KEYS.has(key)) {
+        throw new Error(`Forbidden CBOR map key: ${key}`);
+      }
+      obj[key] = this.decode(depth + 1);
+    }
+    return obj;
+  }
+
+  private decodeSimple(additional: number): unknown {
+    if (additional === 20) return false;
+    if (additional === 21) return true;
+    if (additional === 22) return null;
+    if (additional === 23) return undefined;
+    if (additional === 27) {
+      this.assertAvailable(8);
+      const val = this.view.getFloat64(this.offset, false);
+      this.offset += 8;
+      return val;
+    }
+    if (additional === 26) {
+      this.assertAvailable(4);
+      const val = this.view.getFloat32(this.offset, false);
+      this.offset += 4;
+      return val;
+    }
+    throw new Error(`Unsupported CBOR simple value: ${additional}`);
+  }
+
   decode(depth = 0): unknown {
     if (depth > MAX_DECODE_DEPTH) {
       throw new Error(`CBOR nesting exceeds max depth of ${MAX_DECODE_DEPTH}`);
@@ -182,26 +224,10 @@ class CborDecoder {
         this.offset += len;
         return Buffer.from(bytes).toString('utf8');
       }
-      case 4: {
-        const len = this.readLength(additional);
-        this.assertAvailable(len);
-        const arr: unknown[] = [];
-        for (let i = 0; i < len; i++) arr.push(this.decode(depth + 1));
-        return arr;
-      }
-      case 5: {
-        const len = this.readLength(additional);
-        this.assertAvailable(len * 2);
-        const obj: Record<string, unknown> = {};
-        for (let i = 0; i < len; i++) {
-          const key = String(this.decode(depth + 1));
-          if (FORBIDDEN_KEYS.has(key)) {
-            throw new Error(`Forbidden CBOR map key: ${key}`);
-          }
-          obj[key] = this.decode(depth + 1);
-        }
-        return obj;
-      }
+      case 4:
+        return this.decodeArray(additional, depth);
+      case 5:
+        return this.decodeMap(additional, depth);
       case 6: {
         const tag = this.readLength(additional);
         const tagged = this.decode(depth + 1);
@@ -210,25 +236,8 @@ class CborDecoder {
         }
         return tagged;
       }
-      case 7: {
-        if (additional === 20) return false;
-        if (additional === 21) return true;
-        if (additional === 22) return null;
-        if (additional === 23) return undefined;
-        if (additional === 27) {
-          this.assertAvailable(8);
-          const val = this.view.getFloat64(this.offset, false);
-          this.offset += 8;
-          return val;
-        }
-        if (additional === 26) {
-          this.assertAvailable(4);
-          const val = this.view.getFloat32(this.offset, false);
-          this.offset += 4;
-          return val;
-        }
-        throw new Error(`Unsupported CBOR simple value: ${additional}`);
-      }
+      case 7:
+        return this.decodeSimple(additional);
       default:
         throw new Error(`Unsupported CBOR major type: ${major}`);
     }
