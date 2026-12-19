@@ -36,6 +36,7 @@ Each team member runs as a subagent and can interact with other team members (`s
    - `test-engineer` writes and runs test cases for the feature.
 3. **Post-Completion Review Gate**:
    - `code-reviewer` and `security-engineer` **only** perform code and security reviews **after the feature implementation is completed**.
+   - **Security standard**: `security-engineer` MUST audit against the [OWASP Top 10:2025](https://top10.owasp.org/2025/) categories.
 4. **Fix & Re-Review Loop**:
    - Any issues found by `code-reviewer` or `security-engineer` are handed back to `senior-engineer` to fix.
    - **Mandatory regression tests**: Every fix (bug fix, security fix, or review fix) MUST include a targeted regression test (with `test-engineer` / `senior-engineer`) to prevent the same issue from reoccurring.
