@@ -18,17 +18,27 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
 const DEFAULT_OUT_DIR = resolve('.cache/models');
-const DEFAULT_API_MODELS_REF = process.env.API_MODELS_AWS_REF || 'main';
-const DEFAULT_AWS_EMULATOR_REF = process.env.AWS_EMULATOR_REF || 'main';
+export const DEFAULT_API_MODELS_REF = 'fb6d69ae26df239994b063525a94519af8ef1392';
+export const DEFAULT_AWS_EMULATOR_REF = 'v1.0.1325';
 
-function parseArgs(argv) {
+export function isValidGitRef(ref) {
+  return (
+    typeof ref === 'string' &&
+    ref.length > 0 &&
+    !ref.startsWith('-') &&
+    !/\s/.test(ref)
+  );
+}
+
+export function parseArgs(argv, env = process.env) {
   const args = {
     outDir: DEFAULT_OUT_DIR,
-    apiModelsRef: DEFAULT_API_MODELS_REF,
-    emulatorRef: DEFAULT_AWS_EMULATOR_REF,
+    apiModelsRef: env.API_MODELS_AWS_REF || DEFAULT_API_MODELS_REF,
+    emulatorRef: env.AWS_EMULATOR_REF || DEFAULT_AWS_EMULATOR_REF,
     inputDir: null,
     scoresFile: null,
   };
@@ -76,11 +86,20 @@ function loadScores(scoresPath) {
   return scores;
 }
 
-function shallowClone(repoUrl, ref, dest) {
-  if (typeof ref !== 'string' || !ref || ref.startsWith('-')) {
+export function shallowClone(repoUrl, ref, dest) {
+  if (!isValidGitRef(ref)) {
     throw new Error(`Invalid git ref: ${String(ref)}`);
   }
-  execFileSync('git', ['clone', '--depth', '1', '--branch', ref, repoUrl, dest], {
+  // Use init + fetch --depth 1 so commit SHAs work alongside tags and branches.
+  mkdirSync(dest, { recursive: true });
+  execFileSync('git', ['init', dest], { stdio: 'inherit' });
+  execFileSync('git', ['-C', dest, 'remote', 'add', 'origin', repoUrl], {
+    stdio: 'inherit',
+  });
+  execFileSync('git', ['-C', dest, 'fetch', '--depth', '1', 'origin', ref], {
+    stdio: 'inherit',
+  });
+  execFileSync('git', ['-C', dest, 'checkout', '--detach', 'FETCH_HEAD'], {
     stdio: 'inherit',
   });
 }
@@ -150,7 +169,13 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error('sync-models failed:', err);
-  process.exit(1);
-});
+const isDirectRun =
+  typeof process.argv[1] === 'string' &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error('sync-models failed:', err);
+    process.exit(1);
+  });
+}
