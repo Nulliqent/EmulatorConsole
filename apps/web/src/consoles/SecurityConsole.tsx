@@ -151,17 +151,15 @@ export async function invokeSecurityService<T = Record<string, unknown>>(
   return (data.output ?? (data as unknown as T)) as T;
 }
 
-export function SecurityConsole({
-  port,
-  region,
-  initialTab = 'secrets',
-}: SecurityConsoleProps) {
-  const [activeTab, setActiveTab] = useState<SecurityTab>(initialTab);
-  const [banner, setBanner] = useState<{ kind: 'error' | 'success' | 'info'; text: string } | null>(
-    null,
-  );
+type BannerState = { kind: 'error' | 'success' | 'info'; text: string } | null;
 
-  // Secrets Manager state
+interface SecurityTabPanelProps {
+  port: number;
+  region: string;
+  onBanner: (banner: BannerState) => void;
+}
+
+const SecretsTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
   const [secrets, setSecrets] = useState<SecretSummary[]>([]);
   const [secretsLoading, setSecretsLoading] = useState(false);
   const [selectedSecret, setSelectedSecret] = useState<string | null>(null);
@@ -175,7 +173,234 @@ export function SecurityConsole({
   const [newSecretDesc, setNewSecretDesc] = useState('');
   const [confirmDeleteSecret, setConfirmDeleteSecret] = useState<string | null>(null);
 
-  // SSM Parameter Store state
+  const loadSecrets = useCallback(async () => {
+    setSecretsLoading(true);
+    try {
+      const out = await invokeSecurityService<{ SecretList?: SecretSummary[] }>(
+        port,
+        region,
+        SECRETS_MANAGER_SERVICE_MODEL,
+        'ListSecrets',
+        {},
+      );
+      setSecrets(out.SecretList ?? []);
+    } catch (err) {
+      onBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to list secrets',
+      });
+    } finally {
+      setSecretsLoading(false);
+    }
+  }, [port, region, onBanner]);
+
+  useEffect(() => {
+    void loadSecrets();
+  }, [loadSecrets]);
+
+  const handleCreateSecret = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newSecretName.trim();
+    if (!name) return;
+    onBanner(null);
+    try {
+      await invokeSecurityService(port, region, SECRETS_MANAGER_SERVICE_MODEL, 'CreateSecret', {
+        Name: name,
+        SecretString: newSecretValue,
+        ...(newSecretDesc.trim() ? { Description: newSecretDesc.trim() } : {}),
+      });
+      setNewSecretName('');
+      setNewSecretValue('');
+      setNewSecretDesc('');
+      onBanner({ kind: 'success', text: `Created secret "${name}"` });
+      await loadSecrets();
+    } catch (err) {
+      onBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to create secret',
+      });
+    }
+  };
+
+  const handleRevealSecret = async (name: string) => {
+    onBanner(null);
+    try {
+      const out = await invokeSecurityService<{
+        Name?: string;
+        SecretString?: string;
+        SecretBinary?: string;
+        ARN?: string;
+      }>(port, region, SECRETS_MANAGER_SERVICE_MODEL, 'GetSecretValue', { SecretId: name });
+      setRevealedSecret({
+        name: out.Name ?? name,
+        value: out.SecretString ?? out.SecretBinary ?? '',
+        arn: out.ARN,
+      });
+    } catch (err) {
+      onBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to retrieve secret value',
+      });
+    }
+  };
+
+  const handleDeleteSecret = async (name: string) => {
+    onBanner(null);
+    try {
+      await invokeSecurityService(port, region, SECRETS_MANAGER_SERVICE_MODEL, 'DeleteSecret', {
+        SecretId: name,
+        ForceDeleteWithoutRecovery: true,
+      });
+      if (selectedSecret === name) setSelectedSecret(null);
+      if (revealedSecret?.name === name) setRevealedSecret(null);
+      setConfirmDeleteSecret(null);
+      onBanner({ kind: 'success', text: `Deleted secret "${name}"` });
+      await loadSecrets();
+    } catch (err) {
+      onBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to delete secret',
+      });
+    }
+  };
+
+  return (
+    <div className="sec-split">
+      <section className="sec-panel">
+        <div className="sec-panel-header">
+          <h3 className="sec-panel-title">Secrets ({secrets.length})</h3>
+          <button
+            type="button"
+            className="sec-btn"
+            onClick={() => void loadSecrets()}
+            disabled={secretsLoading}
+          >
+            {secretsLoading ? 'Loading…' : 'Refresh'}
+          </button>
+        </div>
+
+        {secrets.length === 0 ? (
+          <div className="sec-empty">No secrets found in {region}.</div>
+        ) : (
+          <div className="sec-list">
+            {secrets.map((secret, idx) => {
+              const name = secret.Name ?? secret.ARN ?? `secret-${idx}`;
+              const isSelected = selectedSecret === name;
+              return (
+                <button
+                  key={secret.ARN ?? name}
+                  type="button"
+                  className={`sec-list-item ${isSelected ? 'selected' : ''}`}
+                  onClick={() => {
+                    setSelectedSecret(name);
+                    setRevealedSecret(null);
+                    setConfirmDeleteSecret(null);
+                  }}
+                >
+                  <div className="sec-item-meta">
+                    <span className="sec-item-name">{name}</span>
+                    <span className="sec-item-sub">
+                      {secret.Description || secret.ARN || 'Secret'}
+                    </span>
+                  </div>
+                  <span className="sec-badge">Secret</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {selectedSecret && (
+          <div className="sec-panel" style={{ padding: 12 }}>
+            <div className="sec-panel-header">
+              <span className="sec-item-name">{selectedSecret}</span>
+              <div className="sec-actions">
+                <button
+                  type="button"
+                  className="sec-btn primary"
+                  onClick={() => void handleRevealSecret(selectedSecret)}
+                >
+                  {revealedSecret?.name === selectedSecret ? 'Re-fetch Value' : 'Reveal Value'}
+                </button>
+                {confirmDeleteSecret === selectedSecret ? (
+                  <>
+                    <button
+                      type="button"
+                      className="sec-btn danger"
+                      onClick={() => void handleDeleteSecret(selectedSecret)}
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      className="sec-btn"
+                      onClick={() => setConfirmDeleteSecret(null)}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="sec-btn danger"
+                    onClick={() => setConfirmDeleteSecret(selectedSecret)}
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
+            </div>
+            {revealedSecret?.name === selectedSecret && (
+              <pre className="sec-code-block">{revealedSecret.value}</pre>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="sec-panel">
+        <h3 className="sec-panel-title">Create Secret</h3>
+        <form className="sec-form" onSubmit={(e) => void handleCreateSecret(e)}>
+          <label className="sec-field">
+            <span className="sec-label">Name</span>
+            <input
+              className="sec-input"
+              value={newSecretName}
+              onChange={(e) => setNewSecretName(e.target.value)}
+              placeholder="app/db-password"
+              required
+            />
+          </label>
+          <label className="sec-field">
+            <span className="sec-label">SecretString</span>
+            <textarea
+              className="sec-textarea"
+              value={newSecretValue}
+              onChange={(e) => setNewSecretValue(e.target.value)}
+              placeholder='{"username":"admin","password":"secret"}'
+              required
+            />
+          </label>
+          <label className="sec-field">
+            <span className="sec-label">Description (optional)</span>
+            <input
+              className="sec-input"
+              value={newSecretDesc}
+              onChange={(e) => setNewSecretDesc(e.target.value)}
+              placeholder="Local development secret"
+            />
+          </label>
+          <div className="sec-actions">
+            <button type="submit" className="sec-btn primary">
+              Create Secret
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+};
+
+const SsmTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
   const [params, setParams] = useState<ParameterSummary[]>([]);
   const [paramsLoading, setParamsLoading] = useState(false);
   const [selectedParam, setSelectedParam] = useState<string | null>(null);
@@ -192,34 +417,6 @@ export function SecurityConsole({
   );
   const [newParamOverwrite, setNewParamOverwrite] = useState(true);
 
-  // IAM / STS state
-  const [identity, setIdentity] = useState<CallerIdentity | null>(null);
-  const [roles, setRoles] = useState<IamRoleSummary[]>([]);
-  const [users, setUsers] = useState<IamUserSummary[]>([]);
-  const [policies, setPolicies] = useState<IamPolicySummary[]>([]);
-  const [iamLoading, setIamLoading] = useState(false);
-
-  const loadSecrets = useCallback(async () => {
-    setSecretsLoading(true);
-    try {
-      const out = await invokeSecurityService<{ SecretList?: SecretSummary[] }>(
-        port,
-        region,
-        SECRETS_MANAGER_SERVICE_MODEL,
-        'ListSecrets',
-        {},
-      );
-      setSecrets(out.SecretList ?? []);
-    } catch (err) {
-      setBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Failed to list secrets',
-      });
-    } finally {
-      setSecretsLoading(false);
-    }
-  }, [port, region]);
-
   const loadParams = useCallback(async () => {
     setParamsLoading(true);
     try {
@@ -232,14 +429,205 @@ export function SecurityConsole({
       );
       setParams(out.Parameters ?? []);
     } catch (err) {
-      setBanner({
+      onBanner({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Failed to list SSM parameters',
       });
     } finally {
       setParamsLoading(false);
     }
-  }, [port, region]);
+  }, [port, region, onBanner]);
+
+  useEffect(() => {
+    void loadParams();
+  }, [loadParams]);
+
+  const handlePutParam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newParamName.trim();
+    if (!name) return;
+    onBanner(null);
+    try {
+      await invokeSecurityService(port, region, SSM_SERVICE_MODEL, 'PutParameter', {
+        Name: name,
+        Value: newParamValue,
+        Type: newParamType,
+        Overwrite: newParamOverwrite,
+      });
+      setNewParamName('');
+      setNewParamValue('');
+      onBanner({ kind: 'success', text: `Saved parameter "${name}"` });
+      await loadParams();
+    } catch (err) {
+      onBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to put parameter',
+      });
+    }
+  };
+
+  const handleGetParam = async (name: string) => {
+    onBanner(null);
+    setSelectedParam(name);
+    try {
+      const out = await invokeSecurityService<{
+        Parameter?: { Name?: string; Type?: string; Value?: string; Version?: number };
+      }>(port, region, SSM_SERVICE_MODEL, 'GetParameter', {
+        Name: name,
+        WithDecryption: true,
+      });
+      setParamDetail(out.Parameter ?? null);
+    } catch (err) {
+      onBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to get parameter',
+      });
+    }
+  };
+
+  const handleDeleteParam = async (name: string) => {
+    onBanner(null);
+    try {
+      await invokeSecurityService(port, region, SSM_SERVICE_MODEL, 'DeleteParameter', {
+        Name: name,
+      });
+      if (selectedParam === name) {
+        setSelectedParam(null);
+        setParamDetail(null);
+      }
+      onBanner({ kind: 'success', text: `Deleted parameter "${name}"` });
+      await loadParams();
+    } catch (err) {
+      onBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to delete parameter',
+      });
+    }
+  };
+
+  return (
+    <div className="sec-split">
+      <section className="sec-panel">
+        <div className="sec-panel-header">
+          <h3 className="sec-panel-title">Parameters ({params.length})</h3>
+          <button
+            type="button"
+            className="sec-btn"
+            onClick={() => void loadParams()}
+            disabled={paramsLoading}
+          >
+            {paramsLoading ? 'Loading…' : 'Refresh'}
+          </button>
+        </div>
+
+        {params.length === 0 ? (
+          <div className="sec-empty">No SSM parameters found in {region}.</div>
+        ) : (
+          <div className="sec-list">
+            {params.map((param, idx) => {
+              const name = param.Name ?? `param-${idx}`;
+              const isSelected = selectedParam === name;
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  className={`sec-list-item ${isSelected ? 'selected' : ''}`}
+                  onClick={() => void handleGetParam(name)}
+                >
+                  <div className="sec-item-meta">
+                    <span className="sec-item-name">{name}</span>
+                    <span className="sec-item-sub">v{param.Version ?? 1}</span>
+                  </div>
+                  <span
+                    className={`sec-badge ${param.Type === 'SecureString' ? 'warn' : 'ok'}`}
+                  >
+                    {param.Type ?? 'String'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {selectedParam && paramDetail && (
+          <div className="sec-panel" style={{ padding: 12 }}>
+            <div className="sec-panel-header">
+              <span className="sec-item-name">{paramDetail.Name ?? selectedParam}</span>
+              <button
+                type="button"
+                className="sec-btn danger"
+                onClick={() => void handleDeleteParam(selectedParam)}
+              >
+                Delete
+              </button>
+            </div>
+            <pre className="sec-code-block">{paramDetail.Value ?? ''}</pre>
+          </div>
+        )}
+      </section>
+
+      <section className="sec-panel">
+        <h3 className="sec-panel-title">Put Parameter</h3>
+        <form className="sec-form" onSubmit={(e) => void handlePutParam(e)}>
+          <label className="sec-field">
+            <span className="sec-label">Name</span>
+            <input
+              className="sec-input"
+              value={newParamName}
+              onChange={(e) => setNewParamName(e.target.value)}
+              placeholder="/app/config/mode"
+              required
+            />
+          </label>
+          <label className="sec-field">
+            <span className="sec-label">Type</span>
+            <select
+              className="sec-select"
+              value={newParamType}
+              onChange={(e) =>
+                setNewParamType(e.target.value as 'String' | 'StringList' | 'SecureString')
+              }
+            >
+              <option value="String">String</option>
+              <option value="StringList">StringList</option>
+              <option value="SecureString">SecureString</option>
+            </select>
+          </label>
+          <label className="sec-field">
+            <span className="sec-label">Value</span>
+            <textarea
+              className="sec-textarea"
+              value={newParamValue}
+              onChange={(e) => setNewParamValue(e.target.value)}
+              placeholder="development"
+              required
+            />
+          </label>
+          <label className="sec-checkbox-row">
+            <input
+              type="checkbox"
+              checked={newParamOverwrite}
+              onChange={(e) => setNewParamOverwrite(e.target.checked)}
+            />
+            <span>Overwrite existing parameter</span>
+          </label>
+          <div className="sec-actions">
+            <button type="submit" className="sec-btn primary">
+              Put Parameter
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+};
+
+const IamStsTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
+  const [identity, setIdentity] = useState<CallerIdentity | null>(null);
+  const [roles, setRoles] = useState<IamRoleSummary[]>([]);
+  const [users, setUsers] = useState<IamUserSummary[]>([]);
+  const [policies, setPolicies] = useState<IamPolicySummary[]>([]);
+  const [iamLoading, setIamLoading] = useState(false);
 
   const loadIamAndSts = useCallback(async () => {
     setIamLoading(true);
@@ -278,7 +666,7 @@ export function SecurityConsole({
         (r): r is PromiseRejectedResult => r.status === 'rejected',
       );
       if (firstErr) {
-        setBanner({
+        onBanner({
           kind: 'error',
           text:
             firstErr.reason instanceof Error
@@ -289,142 +677,113 @@ export function SecurityConsole({
     } finally {
       setIamLoading(false);
     }
-  }, [port, region]);
+  }, [port, region, onBanner]);
 
   useEffect(() => {
-    setBanner(null);
-    if (activeTab === 'secrets') void loadSecrets();
-    else if (activeTab === 'ssm') void loadParams();
-    else void loadIamAndSts();
-  }, [activeTab, loadSecrets, loadParams, loadIamAndSts]);
+    void loadIamAndSts();
+  }, [loadIamAndSts]);
 
-  const handleCreateSecret = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const name = newSecretName.trim();
-    if (!name) return;
-    setBanner(null);
-    try {
-      await invokeSecurityService(port, region, SECRETS_MANAGER_SERVICE_MODEL, 'CreateSecret', {
-        Name: name,
-        SecretString: newSecretValue,
-        ...(newSecretDesc.trim() ? { Description: newSecretDesc.trim() } : {}),
-      });
-      setNewSecretName('');
-      setNewSecretValue('');
-      setNewSecretDesc('');
-      setBanner({ kind: 'success', text: `Created secret "${name}"` });
-      await loadSecrets();
-    } catch (err) {
-      setBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Failed to create secret',
-      });
-    }
-  };
+  return (
+    <div className="sec-form">
+      <section className="sec-panel">
+        <div className="sec-panel-header">
+          <h3 className="sec-panel-title">STS Caller Identity</h3>
+          <button
+            type="button"
+            className="sec-btn"
+            onClick={() => void loadIamAndSts()}
+            disabled={iamLoading}
+          >
+            {iamLoading ? 'Loading…' : 'Refresh Identity & IAM'}
+          </button>
+        </div>
+        {identity ? (
+          <div className="sec-kv">
+            <span className="sec-kv-key">Account</span>
+            <span className="sec-kv-val">{identity.Account ?? '—'}</span>
+            <span className="sec-kv-key">ARN</span>
+            <span className="sec-kv-val">{identity.Arn ?? '—'}</span>
+            <span className="sec-kv-key">UserId</span>
+            <span className="sec-kv-val">{identity.UserId ?? '—'}</span>
+          </div>
+        ) : (
+          <div className="sec-empty">Caller identity not loaded yet.</div>
+        )}
+      </section>
 
-  const handleRevealSecret = async (name: string) => {
-    setBanner(null);
-    try {
-      const out = await invokeSecurityService<{
-        Name?: string;
-        SecretString?: string;
-        SecretBinary?: string;
-        ARN?: string;
-      }>(port, region, SECRETS_MANAGER_SERVICE_MODEL, 'GetSecretValue', { SecretId: name });
-      setRevealedSecret({
-        name: out.Name ?? name,
-        value: out.SecretString ?? out.SecretBinary ?? '',
-        arn: out.ARN,
-      });
-    } catch (err) {
-      setBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Failed to retrieve secret value',
-      });
-    }
-  };
+      <div className="sec-grid">
+        <section className="sec-panel">
+          <h3 className="sec-panel-title">IAM Roles ({roles.length})</h3>
+          {roles.length === 0 ? (
+            <div className="sec-empty">No IAM roles found.</div>
+          ) : (
+            <div className="sec-list">
+              {roles.map((r, i) => (
+                <div key={r.Arn ?? r.RoleName ?? i} className="sec-list-item">
+                  <div className="sec-item-meta">
+                    <span className="sec-item-name">{r.RoleName ?? 'Unnamed role'}</span>
+                    <span className="sec-item-sub">{r.Arn ?? r.Path ?? '/'}</span>
+                  </div>
+                  <span className="sec-badge">Role</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
 
-  const handleDeleteSecret = async (name: string) => {
-    setBanner(null);
-    try {
-      await invokeSecurityService(port, region, SECRETS_MANAGER_SERVICE_MODEL, 'DeleteSecret', {
-        SecretId: name,
-        ForceDeleteWithoutRecovery: true,
-      });
-      if (selectedSecret === name) setSelectedSecret(null);
-      if (revealedSecret?.name === name) setRevealedSecret(null);
-      setConfirmDeleteSecret(null);
-      setBanner({ kind: 'success', text: `Deleted secret "${name}"` });
-      await loadSecrets();
-    } catch (err) {
-      setBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Failed to delete secret',
-      });
-    }
-  };
+        <section className="sec-panel">
+          <h3 className="sec-panel-title">IAM Users ({users.length})</h3>
+          {users.length === 0 ? (
+            <div className="sec-empty">No IAM users found.</div>
+          ) : (
+            <div className="sec-list">
+              {users.map((u, i) => (
+                <div key={u.Arn ?? u.UserName ?? i} className="sec-list-item">
+                  <div className="sec-item-meta">
+                    <span className="sec-item-name">{u.UserName ?? 'Unnamed user'}</span>
+                    <span className="sec-item-sub">{u.Arn ?? u.Path ?? '/'}</span>
+                  </div>
+                  <span className="sec-badge ok">User</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
 
-  const handlePutParam = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const name = newParamName.trim();
-    if (!name) return;
-    setBanner(null);
-    try {
-      await invokeSecurityService(port, region, SSM_SERVICE_MODEL, 'PutParameter', {
-        Name: name,
-        Value: newParamValue,
-        Type: newParamType,
-        Overwrite: newParamOverwrite,
-      });
-      setNewParamName('');
-      setNewParamValue('');
-      setBanner({ kind: 'success', text: `Saved parameter "${name}"` });
-      await loadParams();
-    } catch (err) {
-      setBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Failed to put parameter',
-      });
-    }
-  };
+        <section className="sec-panel">
+          <h3 className="sec-panel-title">IAM Policies ({policies.length})</h3>
+          {policies.length === 0 ? (
+            <div className="sec-empty">No IAM policies found.</div>
+          ) : (
+            <div className="sec-list">
+              {policies.map((p, i) => (
+                <div key={p.Arn ?? p.PolicyName ?? i} className="sec-list-item">
+                  <div className="sec-item-meta">
+                    <span className="sec-item-name">{p.PolicyName ?? 'Unnamed policy'}</span>
+                    <span className="sec-item-sub">{p.Arn ?? ''}</span>
+                  </div>
+                  <span className="sec-badge warn">Policy</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+};
 
-  const handleGetParam = async (name: string) => {
-    setBanner(null);
-    setSelectedParam(name);
-    try {
-      const out = await invokeSecurityService<{
-        Parameter?: { Name?: string; Type?: string; Value?: string; Version?: number };
-      }>(port, region, SSM_SERVICE_MODEL, 'GetParameter', {
-        Name: name,
-        WithDecryption: true,
-      });
-      setParamDetail(out.Parameter ?? null);
-    } catch (err) {
-      setBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Failed to get parameter',
-      });
-    }
-  };
+export const SecurityConsole = ({
+  port,
+  region,
+  initialTab = 'secrets',
+}: SecurityConsoleProps) => {
+  const [activeTab, setActiveTab] = useState<SecurityTab>(initialTab);
+  const [banner, setBanner] = useState<BannerState>(null);
 
-  const handleDeleteParam = async (name: string) => {
+  const selectTab = (tab: SecurityTab) => {
     setBanner(null);
-    try {
-      await invokeSecurityService(port, region, SSM_SERVICE_MODEL, 'DeleteParameter', {
-        Name: name,
-      });
-      if (selectedParam === name) {
-        setSelectedParam(null);
-        setParamDetail(null);
-      }
-      setBanner({ kind: 'success', text: `Deleted parameter "${name}"` });
-      await loadParams();
-    } catch (err) {
-      setBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Failed to delete parameter',
-      });
-    }
+    setActiveTab(tab);
   };
 
   return (
@@ -443,7 +802,7 @@ export function SecurityConsole({
             role="tab"
             aria-selected={activeTab === 'secrets'}
             className={`sec-tab ${activeTab === 'secrets' ? 'active' : ''}`}
-            onClick={() => setActiveTab('secrets')}
+            onClick={() => selectTab('secrets')}
           >
             Secrets Manager
           </button>
@@ -452,7 +811,7 @@ export function SecurityConsole({
             role="tab"
             aria-selected={activeTab === 'ssm'}
             className={`sec-tab ${activeTab === 'ssm' ? 'active' : ''}`}
-            onClick={() => setActiveTab('ssm')}
+            onClick={() => selectTab('ssm')}
           >
             SSM Parameter Store
           </button>
@@ -461,7 +820,7 @@ export function SecurityConsole({
             role="tab"
             aria-selected={activeTab === 'iam-sts'}
             className={`sec-tab ${activeTab === 'iam-sts' ? 'active' : ''}`}
-            onClick={() => setActiveTab('iam-sts')}
+            onClick={() => selectTab('iam-sts')}
           >
             IAM / STS
           </button>
@@ -478,344 +837,14 @@ export function SecurityConsole({
       )}
 
       {activeTab === 'secrets' && (
-        <div className="sec-split">
-          <section className="sec-panel">
-            <div className="sec-panel-header">
-              <h3 className="sec-panel-title">Secrets ({secrets.length})</h3>
-              <button
-                type="button"
-                className="sec-btn"
-                onClick={() => void loadSecrets()}
-                disabled={secretsLoading}
-              >
-                {secretsLoading ? 'Loading…' : 'Refresh'}
-              </button>
-            </div>
-
-            {secrets.length === 0 ? (
-              <div className="sec-empty">No secrets found in {region}.</div>
-            ) : (
-              <div className="sec-list">
-                {secrets.map((secret, idx) => {
-                  const name = secret.Name ?? secret.ARN ?? `secret-${idx}`;
-                  const isSelected = selectedSecret === name;
-                  return (
-                    <button
-                      key={secret.ARN ?? name}
-                      type="button"
-                      className={`sec-list-item ${isSelected ? 'selected' : ''}`}
-                      onClick={() => {
-                        setSelectedSecret(name);
-                        setRevealedSecret(null);
-                        setConfirmDeleteSecret(null);
-                      }}
-                    >
-                      <div className="sec-item-meta">
-                        <span className="sec-item-name">{name}</span>
-                        <span className="sec-item-sub">
-                          {secret.Description || secret.ARN || 'Secret'}
-                        </span>
-                      </div>
-                      <span className="sec-badge">Secret</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {selectedSecret && (
-              <div className="sec-panel" style={{ padding: 12 }}>
-                <div className="sec-panel-header">
-                  <span className="sec-item-name">{selectedSecret}</span>
-                  <div className="sec-actions">
-                    <button
-                      type="button"
-                      className="sec-btn primary"
-                      onClick={() => void handleRevealSecret(selectedSecret)}
-                    >
-                      {revealedSecret?.name === selectedSecret ? 'Re-fetch Value' : 'Reveal Value'}
-                    </button>
-                    {confirmDeleteSecret === selectedSecret ? (
-                      <>
-                        <button
-                          type="button"
-                          className="sec-btn danger"
-                          onClick={() => void handleDeleteSecret(selectedSecret)}
-                        >
-                          Confirm Delete
-                        </button>
-                        <button
-                          type="button"
-                          className="sec-btn"
-                          onClick={() => setConfirmDeleteSecret(null)}
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="sec-btn danger"
-                        onClick={() => setConfirmDeleteSecret(selectedSecret)}
-                      >
-                        Delete
-                      </button>
-                    )}
-                  </div>
-                </div>
-                {revealedSecret?.name === selectedSecret && (
-                  <pre className="sec-code-block">{revealedSecret.value}</pre>
-                )}
-              </div>
-            )}
-          </section>
-
-          <section className="sec-panel">
-            <h3 className="sec-panel-title">Create Secret</h3>
-            <form className="sec-form" onSubmit={(e) => void handleCreateSecret(e)}>
-              <label className="sec-field">
-                <span className="sec-label">Name</span>
-                <input
-                  className="sec-input"
-                  value={newSecretName}
-                  onChange={(e) => setNewSecretName(e.target.value)}
-                  placeholder="app/db-password"
-                  required
-                />
-              </label>
-              <label className="sec-field">
-                <span className="sec-label">SecretString</span>
-                <textarea
-                  className="sec-textarea"
-                  value={newSecretValue}
-                  onChange={(e) => setNewSecretValue(e.target.value)}
-                  placeholder='{"username":"admin","password":"secret"}'
-                  required
-                />
-              </label>
-              <label className="sec-field">
-                <span className="sec-label">Description (optional)</span>
-                <input
-                  className="sec-input"
-                  value={newSecretDesc}
-                  onChange={(e) => setNewSecretDesc(e.target.value)}
-                  placeholder="Local development secret"
-                />
-              </label>
-              <div className="sec-actions">
-                <button type="submit" className="sec-btn primary">
-                  Create Secret
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
+        <SecretsTabPanel port={port} region={region} onBanner={setBanner} />
       )}
-
       {activeTab === 'ssm' && (
-        <div className="sec-split">
-          <section className="sec-panel">
-            <div className="sec-panel-header">
-              <h3 className="sec-panel-title">Parameters ({params.length})</h3>
-              <button
-                type="button"
-                className="sec-btn"
-                onClick={() => void loadParams()}
-                disabled={paramsLoading}
-              >
-                {paramsLoading ? 'Loading…' : 'Refresh'}
-              </button>
-            </div>
-
-            {params.length === 0 ? (
-              <div className="sec-empty">No SSM parameters found in {region}.</div>
-            ) : (
-              <div className="sec-list">
-                {params.map((param, idx) => {
-                  const name = param.Name ?? `param-${idx}`;
-                  const isSelected = selectedParam === name;
-                  return (
-                    <button
-                      key={name}
-                      type="button"
-                      className={`sec-list-item ${isSelected ? 'selected' : ''}`}
-                      onClick={() => void handleGetParam(name)}
-                    >
-                      <div className="sec-item-meta">
-                        <span className="sec-item-name">{name}</span>
-                        <span className="sec-item-sub">v{param.Version ?? 1}</span>
-                      </div>
-                      <span
-                        className={`sec-badge ${param.Type === 'SecureString' ? 'warn' : 'ok'}`}
-                      >
-                        {param.Type ?? 'String'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {selectedParam && paramDetail && (
-              <div className="sec-panel" style={{ padding: 12 }}>
-                <div className="sec-panel-header">
-                  <span className="sec-item-name">{paramDetail.Name ?? selectedParam}</span>
-                  <button
-                    type="button"
-                    className="sec-btn danger"
-                    onClick={() => void handleDeleteParam(selectedParam)}
-                  >
-                    Delete
-                  </button>
-                </div>
-                <pre className="sec-code-block">{paramDetail.Value ?? ''}</pre>
-              </div>
-            )}
-          </section>
-
-          <section className="sec-panel">
-            <h3 className="sec-panel-title">Put Parameter</h3>
-            <form className="sec-form" onSubmit={(e) => void handlePutParam(e)}>
-              <label className="sec-field">
-                <span className="sec-label">Name</span>
-                <input
-                  className="sec-input"
-                  value={newParamName}
-                  onChange={(e) => setNewParamName(e.target.value)}
-                  placeholder="/app/config/mode"
-                  required
-                />
-              </label>
-              <label className="sec-field">
-                <span className="sec-label">Type</span>
-                <select
-                  className="sec-select"
-                  value={newParamType}
-                  onChange={(e) =>
-                    setNewParamType(e.target.value as 'String' | 'StringList' | 'SecureString')
-                  }
-                >
-                  <option value="String">String</option>
-                  <option value="StringList">StringList</option>
-                  <option value="SecureString">SecureString</option>
-                </select>
-              </label>
-              <label className="sec-field">
-                <span className="sec-label">Value</span>
-                <textarea
-                  className="sec-textarea"
-                  value={newParamValue}
-                  onChange={(e) => setNewParamValue(e.target.value)}
-                  placeholder="development"
-                  required
-                />
-              </label>
-              <label className="sec-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={newParamOverwrite}
-                  onChange={(e) => setNewParamOverwrite(e.target.checked)}
-                />
-                <span>Overwrite existing parameter</span>
-              </label>
-              <div className="sec-actions">
-                <button type="submit" className="sec-btn primary">
-                  Put Parameter
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
+        <SsmTabPanel port={port} region={region} onBanner={setBanner} />
       )}
-
       {activeTab === 'iam-sts' && (
-        <div className="sec-form">
-          <section className="sec-panel">
-            <div className="sec-panel-header">
-              <h3 className="sec-panel-title">STS Caller Identity</h3>
-              <button
-                type="button"
-                className="sec-btn"
-                onClick={() => void loadIamAndSts()}
-                disabled={iamLoading}
-              >
-                {iamLoading ? 'Loading…' : 'Refresh Identity & IAM'}
-              </button>
-            </div>
-            {identity ? (
-              <div className="sec-kv">
-                <span className="sec-kv-key">Account</span>
-                <span className="sec-kv-val">{identity.Account ?? '—'}</span>
-                <span className="sec-kv-key">ARN</span>
-                <span className="sec-kv-val">{identity.Arn ?? '—'}</span>
-                <span className="sec-kv-key">UserId</span>
-                <span className="sec-kv-val">{identity.UserId ?? '—'}</span>
-              </div>
-            ) : (
-              <div className="sec-empty">Caller identity not loaded yet.</div>
-            )}
-          </section>
-
-          <div className="sec-grid">
-            <section className="sec-panel">
-              <h3 className="sec-panel-title">IAM Roles ({roles.length})</h3>
-              {roles.length === 0 ? (
-                <div className="sec-empty">No IAM roles found.</div>
-              ) : (
-                <div className="sec-list">
-                  {roles.map((r, i) => (
-                    <div key={r.Arn ?? r.RoleName ?? i} className="sec-list-item">
-                      <div className="sec-item-meta">
-                        <span className="sec-item-name">{r.RoleName ?? 'Unnamed role'}</span>
-                        <span className="sec-item-sub">{r.Arn ?? r.Path ?? '/'}</span>
-                      </div>
-                      <span className="sec-badge">Role</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            <section className="sec-panel">
-              <h3 className="sec-panel-title">IAM Users ({users.length})</h3>
-              {users.length === 0 ? (
-                <div className="sec-empty">No IAM users found.</div>
-              ) : (
-                <div className="sec-list">
-                  {users.map((u, i) => (
-                    <div key={u.Arn ?? u.UserName ?? i} className="sec-list-item">
-                      <div className="sec-item-meta">
-                        <span className="sec-item-name">{u.UserName ?? 'Unnamed user'}</span>
-                        <span className="sec-item-sub">{u.Arn ?? u.Path ?? '/'}</span>
-                      </div>
-                      <span className="sec-badge ok">User</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            <section className="sec-panel">
-              <h3 className="sec-panel-title">IAM Policies ({policies.length})</h3>
-              {policies.length === 0 ? (
-                <div className="sec-empty">No IAM policies found.</div>
-              ) : (
-                <div className="sec-list">
-                  {policies.map((p, i) => (
-                    <div key={p.Arn ?? p.PolicyName ?? i} className="sec-list-item">
-                      <div className="sec-item-meta">
-                        <span className="sec-item-name">{p.PolicyName ?? 'Unnamed policy'}</span>
-                        <span className="sec-item-sub">{p.Arn ?? ''}</span>
-                      </div>
-                      <span className="sec-badge warn">Policy</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          </div>
-        </div>
+        <IamStsTabPanel port={port} region={region} onBanner={setBanner} />
       )}
     </div>
   );
-}
+};

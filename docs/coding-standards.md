@@ -32,6 +32,7 @@ This repository adopts the [React + TypeScript Style Guide](https://react-typesc
 
 ## Functions & Return Placement
 
+- Keep **max cyclomatic complexity at 20** per function; extract helper functions when branching grows beyond that.
 - Keep functions flat with early returns instead of nested `if / else` blocks.
 - Use `PascalCase` for component names and `camelCase` for functions, variables, and hooks.
 - Add a blank line before a mid-function `if`, and before a JSX `return` after logic.

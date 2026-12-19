@@ -106,6 +106,9 @@ export function encodeCbor(value: unknown): Uint8Array {
   return new Uint8Array(out);
 }
 
+const MAX_DECODE_DEPTH = 64;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 class CborDecoder {
   private offset = 0;
   private readonly view: DataView;
@@ -114,8 +117,14 @@ class CborDecoder {
     this.view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   }
 
+  private assertAvailable(length: number): void {
+    if (!Number.isSafeInteger(length) || length < 0 || this.offset + length > this.data.length) {
+      throw new Error(`CBOR length ${length} exceeds remaining buffer size`);
+    }
+  }
+
   private readUint8(): number {
-    if (this.offset >= this.data.length) throw new Error('Unexpected end of CBOR input');
+    this.assertAvailable(1);
     return this.data[this.offset++];
   }
 
@@ -123,24 +132,33 @@ class CborDecoder {
     if (additional < 24) return additional;
     if (additional === 24) return this.readUint8();
     if (additional === 25) {
+      this.assertAvailable(2);
       const val = this.view.getUint16(this.offset, false);
       this.offset += 2;
       return val;
     }
     if (additional === 26) {
+      this.assertAvailable(4);
       const val = this.view.getUint32(this.offset, false);
       this.offset += 4;
       return val;
     }
     if (additional === 27) {
+      this.assertAvailable(8);
       const big = this.view.getBigUint64(this.offset, false);
       this.offset += 8;
+      if (big > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error('CBOR length exceeds MAX_SAFE_INTEGER');
+      }
       return Number(big);
     }
     throw new Error(`Unsupported CBOR additional info: ${additional}`);
   }
 
-  decode(): unknown {
+  decode(depth = 0): unknown {
+    if (depth > MAX_DECODE_DEPTH) {
+      throw new Error(`CBOR nesting exceeds max depth of ${MAX_DECODE_DEPTH}`);
+    }
     const initial = this.readUint8();
     const major = initial >> 5;
     const additional = initial & 0x1f;
@@ -152,34 +170,41 @@ class CborDecoder {
         return -1 - this.readLength(additional);
       case 2: {
         const len = this.readLength(additional);
+        this.assertAvailable(len);
         const bytes = this.data.slice(this.offset, this.offset + len);
         this.offset += len;
         return bytes;
       }
       case 3: {
         const len = this.readLength(additional);
+        this.assertAvailable(len);
         const bytes = this.data.subarray(this.offset, this.offset + len);
         this.offset += len;
         return Buffer.from(bytes).toString('utf8');
       }
       case 4: {
         const len = this.readLength(additional);
+        this.assertAvailable(len);
         const arr: unknown[] = [];
-        for (let i = 0; i < len; i++) arr.push(this.decode());
+        for (let i = 0; i < len; i++) arr.push(this.decode(depth + 1));
         return arr;
       }
       case 5: {
         const len = this.readLength(additional);
+        this.assertAvailable(len * 2);
         const obj: Record<string, unknown> = {};
         for (let i = 0; i < len; i++) {
-          const key = String(this.decode());
-          obj[key] = this.decode();
+          const key = String(this.decode(depth + 1));
+          if (FORBIDDEN_KEYS.has(key)) {
+            throw new Error(`Forbidden CBOR map key: ${key}`);
+          }
+          obj[key] = this.decode(depth + 1);
         }
         return obj;
       }
       case 6: {
         const tag = this.readLength(additional);
-        const tagged = this.decode();
+        const tagged = this.decode(depth + 1);
         if (tag === 1 && typeof tagged === 'number') {
           return new Date(tagged * 1000).toISOString();
         }
@@ -191,11 +216,13 @@ class CborDecoder {
         if (additional === 22) return null;
         if (additional === 23) return undefined;
         if (additional === 27) {
+          this.assertAvailable(8);
           const val = this.view.getFloat64(this.offset, false);
           this.offset += 8;
           return val;
         }
         if (additional === 26) {
+          this.assertAvailable(4);
           const val = this.view.getFloat32(this.offset, false);
           this.offset += 4;
           return val;

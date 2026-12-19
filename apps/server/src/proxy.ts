@@ -71,8 +71,11 @@ export function validatePath(path: string): string {
   if (path.includes('\r') || path.includes('\n')) {
     throw new Error('Invalid path: control characters are not allowed');
   }
-  if (path.includes('..')) {
+  if (path.includes('..') || /%2e%2e/i.test(path)) {
     throw new Error('Invalid path: path traversal segments are not allowed');
+  }
+  if (/%0[ad]/i.test(path)) {
+    throw new Error('Invalid path: control characters are not allowed');
   }
   return path;
 }
@@ -125,6 +128,9 @@ export async function executeProxyRequest(
 ): Promise<ProxyExecutionResult> {
   const validPort = validatePort(opts.port);
   const validPath = validatePath(opts.path);
+  if (typeof opts.method !== 'string') {
+    throw new Error(`Invalid HTTP method: ${String(opts.method)}`);
+  }
   const method = opts.method.toUpperCase();
   if (!ALLOWED_METHODS.has(method)) {
     throw new Error(`Invalid HTTP method: ${opts.method}`);

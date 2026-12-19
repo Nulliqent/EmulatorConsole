@@ -20,7 +20,14 @@ export function unescapeXml(value: string): string {
     .replace(/&amp;/g, '&');
 }
 
+const VALID_TAG_NAME = /^[A-Za-z_][A-Za-z0-9._:-]*$/;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_XML_DEPTH = 64;
+
 export function valueToXml(tagName: string, value: unknown): string {
+  if (!VALID_TAG_NAME.test(tagName)) {
+    throw new Error(`Invalid XML tag name: ${tagName}`);
+  }
   if (value === undefined || value === null) return '';
   if (Array.isArray(value)) {
     return value.map((item) => valueToXml(tagName, item)).join('');
@@ -54,7 +61,10 @@ export function parseXml(xml: string): Record<string, unknown> {
     while (pos < cleaned.length && /\s/.test(cleaned[pos])) pos++;
   }
 
-  function parseNode(): { name: string; value: unknown } | null {
+  function parseNode(depth = 0): { name: string; value: unknown } | null {
+    if (depth > MAX_XML_DEPTH) {
+      throw new Error(`XML nesting exceeds max depth of ${MAX_XML_DEPTH}`);
+    }
     skipWs();
     if (pos >= cleaned.length || cleaned[pos] !== '<') return null;
     if (cleaned.startsWith('</', pos)) return null;
@@ -68,6 +78,10 @@ export function parseXml(xml: string): Record<string, unknown> {
     const selfClosing = rawTag.endsWith('/');
     const tagContent = selfClosing ? rawTag.slice(0, -1).trim() : rawTag;
     const tagName = tagContent.split(/\s+/)[0];
+
+    if (FORBIDDEN_KEYS.has(tagName)) {
+      throw new Error(`Forbidden XML tag name: ${tagName}`);
+    }
 
     if (selfClosing) {
       return { name: tagName, value: '' };
@@ -92,7 +106,7 @@ export function parseXml(xml: string): Record<string, unknown> {
         }
       }
       if (cleaned[pos] === '<') {
-        const child = parseNode();
+        const child = parseNode(depth + 1);
         if (child) {
           hasChildren = true;
           if (child.name in children) {
@@ -120,7 +134,7 @@ export function parseXml(xml: string): Record<string, unknown> {
     };
   }
 
-  const root = parseNode();
+  const root = parseNode(0);
   if (!root) return {};
   return { [root.name]: root.value };
 }

@@ -1,10 +1,12 @@
 import http, { type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http';
 import https from 'node:https';
 import { EventEmitter } from 'node:events';
+import { loadEmulatorCa, validatePath } from './proxy.js';
 
 export const DEFAULT_TAP_PORT = 9299;
 export const DEFAULT_MAX_ENTRIES = 500;
 export const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
+export const MAX_COLLECT_BYTES = 16 * 1024 * 1024;
 
 export type TrafficFilter = 'all' | 'errors' | '501';
 
@@ -60,6 +62,17 @@ const REDACTED_HEADERS = new Set([
   'set-cookie',
 ]);
 
+const HOP_BY_HOP_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+]);
+
 /**
  * Redacts sensitive authentication and SigV4 signature material from HTTP headers.
  */
@@ -71,7 +84,9 @@ export function redactHeaders(headers: IncomingHttpHeaders | Record<string, stri
     const value = Array.isArray(rawValue) ? rawValue.join(', ') : String(rawValue);
 
     if (key === 'authorization' && value.startsWith('AWS4-HMAC-SHA256')) {
-      result[key] = value.replace(/Signature=[0-9a-fA-F]+/i, 'Signature=[REDACTED]');
+      result[key] = value
+        .replace(/Credential=[^/,\s]+\//i, 'Credential=[REDACTED]/')
+        .replace(/Signature=[0-9a-fA-F]+/i, 'Signature=[REDACTED]');
       continue;
     }
 
@@ -136,19 +151,29 @@ export function matchesTrafficFilter(entry: TrafficEntry, filter: TrafficFilter 
 
 function collectBodyWithLimit(
   stream: NodeJS.ReadableStream,
-  maxBytes: number,
+  maxPreviewBytes: number,
+  hardMaxBytes = MAX_COLLECT_BYTES,
 ): Promise<{ raw: Buffer; preview: string; truncated: boolean }> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     const previewChunks: Buffer[] = [];
+    let totalBytes = 0;
     let previewBytes = 0;
     let truncated = false;
+    let settled = false;
 
     stream.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > hardMaxBytes) {
+        settled = true;
+        reject(new Error(`Body exceeds maximum allowed size of ${hardMaxBytes} bytes`));
+        return;
+      }
       chunks.push(buf);
-      if (previewBytes < maxBytes) {
-        const remaining = maxBytes - previewBytes;
+      if (previewBytes < maxPreviewBytes) {
+        const remaining = maxPreviewBytes - previewBytes;
         const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
         previewChunks.push(slice);
         previewBytes += slice.length;
@@ -159,6 +184,8 @@ function collectBodyWithLimit(
     });
 
     stream.on('end', () => {
+      if (settled) return;
+      settled = true;
       resolve({
         raw: Buffer.concat(chunks),
         preview: Buffer.concat(previewChunks).toString('utf8'),
@@ -166,7 +193,11 @@ function collectBodyWithLimit(
       });
     });
 
-    stream.on('error', reject);
+    stream.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
@@ -347,15 +378,45 @@ export class TrafficTapManager {
       return;
     }
 
-    const reqBody = await collectBodyWithLimit(req, DEFAULT_MAX_BODY_BYTES);
+    let path: string;
+    try {
+      path = validatePath(req.url ?? '/');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message }));
+      return;
+    }
+
+    let reqBody: { raw: Buffer; preview: string; truncated: boolean };
+    try {
+      reqBody = await collectBodyWithLimit(req, DEFAULT_MAX_BODY_BYTES);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.writeHead(413, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message }));
+      return;
+    }
+
     const { serviceHint, operationHint } = extractOperationHints(req.headers);
     const redactedReqHeaders = redactHeaders(req.headers);
     const method = req.method ?? 'GET';
-    const path = req.url ?? '/';
 
-    const forwardHeaders: http.OutgoingHttpHeaders = { ...req.headers };
+    const forwardHeaders: http.OutgoingHttpHeaders = {};
+    for (const [key, value] of Object.entries(req.headers)) {
+      if (HOP_BY_HOP_HEADERS.has(key.toLowerCase())) continue;
+      forwardHeaders[key] = value;
+    }
     forwardHeaders.host = `127.0.0.1:${targetPort}`;
     forwardHeaders['content-length'] = String(reqBody.raw.length);
+
+    const agent =
+      this.targetProtocol === 'https'
+        ? new https.Agent({
+            ca: loadEmulatorCa(targetPort),
+            rejectUnauthorized: true,
+          })
+        : undefined;
 
     const requestOptions: https.RequestOptions = {
       hostname: '127.0.0.1',
@@ -363,7 +424,7 @@ export class TrafficTapManager {
       path,
       method,
       headers: forwardHeaders,
-      ...(this.targetProtocol === 'https' ? { rejectUnauthorized: false } : {}),
+      ...(agent ? { agent } : {}),
     };
 
     const transport = this.targetProtocol === 'https' ? https : http;

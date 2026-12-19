@@ -131,10 +131,10 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
 
   app.post<{ Body: InvokeProxyBody }>('/api/proxy/invoke', async (request, reply) => {
     const body = request.body;
-    if (!body?.service || !body?.operationName) {
+    if (!body?.service || !Array.isArray(body.service.operations) || !body?.operationName) {
       return reply.code(400).send({
         error: 'BadRequest',
-        message: 'service and operationName are required',
+        message: 'service (with operations array) and operationName are required',
       });
     }
 

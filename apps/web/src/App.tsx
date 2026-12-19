@@ -53,7 +53,33 @@ const VIEW_LABELS: Record<Exclude<WorkbenchView, 'services'>, { title: string; d
   },
 };
 
-export function App() {
+interface ServiceConsoleRouterProps {
+  serviceId: string;
+  port: number;
+  region: string;
+}
+
+const ServiceConsoleRouter = ({ serviceId, port, region }: ServiceConsoleRouterProps) => {
+  switch (serviceId) {
+    case 's3':
+      return <S3Console port={port} region={region} />;
+    case 'dynamodb':
+      return <DynamoDbConsole port={port} region={region} />;
+    case 'sqs':
+      return <SqsConsole port={port} region={region} />;
+    case 'secretsmanager':
+      return <SecurityConsole port={port} region={region} initialTab="secrets" />;
+    case 'ssm':
+      return <SecurityConsole port={port} region={region} initialTab="ssm" />;
+    case 'iam':
+    case 'sts':
+      return <SecurityConsole port={port} region={region} initialTab="iam-sts" />;
+    default:
+      return <ApiExplorer serviceId={serviceId} port={port} region={region} />;
+  }
+};
+
+export const App = () => {
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('ui');
   const [activeView, setActiveView] = useState<WorkbenchView>('services');
@@ -259,37 +285,11 @@ export function App() {
 
                     <ServiceInfoDrawer service={activeService} open={isInfoOpen} />
 
-                    {activeService.id === 's3' ? (
-                      <S3Console port={targetPort} region={targetRegion} />
-                    ) : activeService.id === 'dynamodb' ? (
-                      <DynamoDbConsole port={targetPort} region={targetRegion} />
-                    ) : activeService.id === 'sqs' ? (
-                      <SqsConsole port={targetPort} region={targetRegion} />
-                    ) : activeService.id === 'secretsmanager' ? (
-                      <SecurityConsole
-                        port={targetPort}
-                        region={targetRegion}
-                        initialTab="secrets"
-                      />
-                    ) : activeService.id === 'ssm' ? (
-                      <SecurityConsole
-                        port={targetPort}
-                        region={targetRegion}
-                        initialTab="ssm"
-                      />
-                    ) : activeService.id === 'iam' || activeService.id === 'sts' ? (
-                      <SecurityConsole
-                        port={targetPort}
-                        region={targetRegion}
-                        initialTab="iam-sts"
-                      />
-                    ) : (
-                      <ApiExplorer
-                        serviceId={activeService.id}
-                        port={targetPort}
-                        region={targetRegion}
-                      />
-                    )}
+                    <ServiceConsoleRouter
+                      serviceId={activeService.id}
+                      port={targetPort}
+                      region={targetRegion}
+                    />
                   </>
                 ) : (
                   <section className="ec-slot">

@@ -197,6 +197,120 @@ function extractRequestId(headers: Record<string, string>, parsed?: unknown): st
   return undefined;
 }
 
+function serializeRestJson1(
+  service: ParsedServiceModel,
+  operation: ParsedOperation,
+  input: Record<string, unknown>,
+): SerializedRequest {
+  const { method, path, query, headers, bodyObj, hasPayload, payloadValue } =
+    applyHttpBindings(operation, service, input);
+  const outHeaders: Record<string, string> = { accept: 'application/json', ...headers };
+  let body: Uint8Array | string | undefined;
+
+  if (hasPayload) {
+    if (payloadValue instanceof Uint8Array || typeof payloadValue === 'string') {
+      body = payloadValue;
+    } else {
+      outHeaders['content-type'] = outHeaders['content-type'] ?? 'application/json';
+      body = JSON.stringify(payloadValue);
+    }
+  } else if (
+    (method !== 'GET' && method !== 'HEAD' && method !== 'DELETE') ||
+    Object.keys(bodyObj).length > 0
+  ) {
+    outHeaders['content-type'] = outHeaders['content-type'] ?? 'application/json';
+    body = JSON.stringify(bodyObj);
+  }
+  return { method, path, query, headers: outHeaders, body };
+}
+
+function serializeAwsJson(
+  protocol: 'awsJson1_0' | 'awsJson1_1',
+  serviceName: string,
+  operation: ParsedOperation,
+  input: Record<string, unknown>,
+): SerializedRequest {
+  const contentType =
+    protocol === 'awsJson1_0' ? 'application/x-amz-json-1.0' : 'application/x-amz-json-1.1';
+  return {
+    method: 'POST',
+    path: '/',
+    query: {},
+    headers: {
+      'content-type': contentType,
+      accept: contentType,
+      'x-amz-target': `${serviceName}.${operation.name}`,
+    },
+    body: JSON.stringify(input),
+  };
+}
+
+function serializeRestXml(
+  service: ParsedServiceModel,
+  operation: ParsedOperation,
+  input: Record<string, unknown>,
+): SerializedRequest {
+  const { method, path, query, headers, bodyObj, hasPayload, payloadValue } =
+    applyHttpBindings(operation, service, input);
+  const outHeaders: Record<string, string> = { accept: 'application/xml', ...headers };
+  let body: Uint8Array | string | undefined;
+
+  if (hasPayload) {
+    if (payloadValue instanceof Uint8Array || typeof payloadValue === 'string') {
+      body = payloadValue;
+    } else {
+      outHeaders['content-type'] = outHeaders['content-type'] ?? 'application/xml';
+      body = valueToXml(operation.name, payloadValue);
+    }
+  } else if (Object.keys(bodyObj).length > 0) {
+    outHeaders['content-type'] = outHeaders['content-type'] ?? 'application/xml';
+    body = valueToXml(operation.name, bodyObj);
+  }
+  return { method, path, query, headers: outHeaders, body };
+}
+
+function serializeQuery(
+  protocol: 'awsQuery' | 'ec2Query',
+  service: ParsedServiceModel,
+  operation: ParsedOperation,
+  input: Record<string, unknown>,
+): SerializedRequest {
+  const params = new URLSearchParams();
+  params.set('Action', operation.name);
+  if (service.version) {
+    params.set('Version', service.version);
+  }
+  flattenQueryParams(params, '', input, protocol === 'ec2Query');
+  return {
+    method: 'POST',
+    path: '/',
+    query: {},
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded; charset=utf-8',
+      accept: 'application/xml',
+    },
+    body: params.toString(),
+  };
+}
+
+function serializeRpcv2Cbor(
+  serviceName: string,
+  operation: ParsedOperation,
+  input: Record<string, unknown>,
+): SerializedRequest {
+  return {
+    method: 'POST',
+    path: `/service/${encodeURIComponent(serviceName)}/operation/${encodeURIComponent(operation.name)}`,
+    query: {},
+    headers: {
+      'content-type': 'application/cbor',
+      accept: 'application/cbor',
+      'smithy-protocol': 'rpc-v2-cbor',
+    },
+    body: encodeCbor(input),
+  };
+}
+
 /**
  * Serializes a Smithy operation invocation into an HTTP request according to
  * the specified AWS wire protocol.
@@ -207,109 +321,186 @@ export function serializeOperation(args: SerializeOperationInput): SerializedReq
   const serviceName = getServiceShortName(service);
 
   switch (protocol) {
-    case 'restJson1': {
-      const { method, path, query, headers, bodyObj, hasPayload, payloadValue } =
-        applyHttpBindings(operation, service, input);
-      const outHeaders: Record<string, string> = {
-        accept: 'application/json',
-        ...headers,
-      };
-      let body: Uint8Array | string | undefined;
-      if (hasPayload) {
-        if (payloadValue instanceof Uint8Array || typeof payloadValue === 'string') {
-          body = payloadValue;
-        } else {
-          outHeaders['content-type'] = outHeaders['content-type'] ?? 'application/json';
-          body = JSON.stringify(payloadValue);
-        }
-      } else if (method !== 'GET' && method !== 'HEAD' && method !== 'DELETE') {
-        outHeaders['content-type'] = outHeaders['content-type'] ?? 'application/json';
-        body = JSON.stringify(bodyObj);
-      } else if (Object.keys(bodyObj).length > 0) {
-        outHeaders['content-type'] = outHeaders['content-type'] ?? 'application/json';
-        body = JSON.stringify(bodyObj);
-      }
-      return { method, path, query, headers: outHeaders, body };
-    }
-
+    case 'restJson1':
+      return serializeRestJson1(service, operation, input);
     case 'awsJson1_0':
-    case 'awsJson1_1': {
-      const contentType =
-        protocol === 'awsJson1_0' ? 'application/x-amz-json-1.0' : 'application/x-amz-json-1.1';
-      return {
-        method: 'POST',
-        path: '/',
-        query: {},
-        headers: {
-          'content-type': contentType,
-          accept: contentType,
-          'x-amz-target': `${serviceName}.${operation.name}`,
-        },
-        body: JSON.stringify(input),
-      };
-    }
-
-    case 'restXml': {
-      const { method, path, query, headers, bodyObj, hasPayload, payloadValue } =
-        applyHttpBindings(operation, service, input);
-      const outHeaders: Record<string, string> = {
-        accept: 'application/xml',
-        ...headers,
-      };
-      let body: Uint8Array | string | undefined;
-      if (hasPayload) {
-        if (payloadValue instanceof Uint8Array || typeof payloadValue === 'string') {
-          body = payloadValue;
-        } else {
-          outHeaders['content-type'] = outHeaders['content-type'] ?? 'application/xml';
-          body = valueToXml(operation.name, payloadValue);
-        }
-      } else if (Object.keys(bodyObj).length > 0) {
-        outHeaders['content-type'] = outHeaders['content-type'] ?? 'application/xml';
-        body = valueToXml(operation.name, bodyObj);
-      }
-      return { method, path, query, headers: outHeaders, body };
-    }
-
+    case 'awsJson1_1':
+      return serializeAwsJson(protocol, serviceName, operation, input);
+    case 'restXml':
+      return serializeRestXml(service, operation, input);
     case 'awsQuery':
-    case 'ec2Query': {
-      const params = new URLSearchParams();
-      params.set('Action', operation.name);
-      if (service.version) {
-        params.set('Version', service.version);
-      }
-      flattenQueryParams(params, '', input, protocol === 'ec2Query');
-      return {
-        method: 'POST',
-        path: '/',
-        query: {},
-        headers: {
-          'content-type': 'application/x-www-form-urlencoded; charset=utf-8',
-          accept: 'application/xml',
-        },
-        body: params.toString(),
-      };
-    }
-
-    case 'rpcv2Cbor': {
-      return {
-        method: 'POST',
-        path: `/service/${encodeURIComponent(serviceName)}/operation/${encodeURIComponent(operation.name)}`,
-        query: {},
-        headers: {
-          'content-type': 'application/cbor',
-          accept: 'application/cbor',
-          'smithy-protocol': 'rpc-v2-cbor',
-        },
-        body: encodeCbor(input),
-      };
-    }
-
+    case 'ec2Query':
+      return serializeQuery(protocol, service, operation, input);
+    case 'rpcv2Cbor':
+      return serializeRpcv2Cbor(serviceName, operation, input);
     default: {
       const exhaustive: never = protocol;
       throw new Error(`Unsupported protocol: ${String(exhaustive)}`);
     }
   }
+}
+
+function deserializeJsonResponse(
+  response: RawHttpResponse,
+  headers: Record<string, string>,
+  ok: boolean,
+): DeserializedResponse {
+  const text = responseBodyToString(response.body).trim();
+  let parsed: unknown = {};
+  if (text.length > 0) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+  }
+
+  if (ok) {
+    return { ok: true, status: response.status, data: parsed, headers };
+  }
+
+  const rec = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  const headerErrorType = headers['x-amzn-errortype']?.split(':')[0];
+  const bodyType = typeof rec.__type === 'string' ? rec.__type : undefined;
+  const cleanBodyType = bodyType?.includes('#') ? bodyType.split('#')[1] : bodyType;
+  const code =
+    headerErrorType ??
+    cleanBodyType ??
+    (typeof rec.code === 'string' ? rec.code : undefined) ??
+    `HTTP_${response.status}`;
+  const message =
+    (typeof rec.message === 'string' ? rec.message : undefined) ??
+    (typeof rec.Message === 'string' ? rec.Message : undefined) ??
+    (typeof parsed === 'string' ? parsed : code);
+
+  return {
+    ok: false,
+    status: response.status,
+    headers,
+    error: {
+      code,
+      message,
+      type: bodyType ?? headerErrorType,
+      requestId: extractRequestId(headers, parsed),
+      raw: parsed,
+    },
+  };
+}
+
+function unwrapXmlSuccess(
+  protocol: 'restXml' | 'awsQuery' | 'ec2Query',
+  operation: ParsedOperation,
+  parsed: Record<string, unknown>,
+): unknown {
+  if (protocol === 'awsQuery') {
+    const respKey = `${operation.name}Response`;
+    const resKey = `${operation.name}Result`;
+    const respNode = parsed[respKey];
+    if (respNode && typeof respNode === 'object') {
+      const respObj = respNode as Record<string, unknown>;
+      return resKey in respObj ? respObj[resKey] : respObj;
+    }
+    return parsed;
+  }
+  if (protocol === 'ec2Query') {
+    const respKey = `${operation.name}Response`;
+    return respKey in parsed ? parsed[respKey] : parsed;
+  }
+  const keys = Object.keys(parsed);
+  return keys.length === 1 ? parsed[keys[0]] : parsed;
+}
+
+function extractXmlErrorObj(parsed: Record<string, unknown>): Record<string, unknown> {
+  if (parsed.ErrorResponse && typeof parsed.ErrorResponse === 'object') {
+    const er = parsed.ErrorResponse as Record<string, unknown>;
+    if (er.Error && typeof er.Error === 'object') return er.Error as Record<string, unknown>;
+  }
+  if (parsed.Response && typeof parsed.Response === 'object') {
+    const r = parsed.Response as Record<string, unknown>;
+    const errs = r.Errors as Record<string, unknown> | undefined;
+    const firstErr = Array.isArray(errs?.Error) ? errs.Error[0] : errs?.Error;
+    if (firstErr && typeof firstErr === 'object') return firstErr as Record<string, unknown>;
+  }
+  if (parsed.Error && typeof parsed.Error === 'object') {
+    return parsed.Error as Record<string, unknown>;
+  }
+  return {};
+}
+
+function deserializeXmlResponse(
+  protocol: 'restXml' | 'awsQuery' | 'ec2Query',
+  operation: ParsedOperation,
+  response: RawHttpResponse,
+  headers: Record<string, string>,
+  ok: boolean,
+): DeserializedResponse {
+  const text = responseBodyToString(response.body).trim();
+  const parsed = text.length > 0 ? parseXml(text) : {};
+
+  if (ok) {
+    return {
+      ok: true,
+      status: response.status,
+      data: unwrapXmlSuccess(protocol, operation, parsed),
+      headers,
+    };
+  }
+
+  const errObj = extractXmlErrorObj(parsed);
+  const code =
+    typeof errObj.Code === 'string' && errObj.Code ? errObj.Code : `HTTP_${response.status}`;
+  const message =
+    typeof errObj.Message === 'string' && errObj.Message
+      ? errObj.Message
+      : Object.keys(parsed).length === 0 && text.length > 0
+        ? text
+        : code;
+
+  return {
+    ok: false,
+    status: response.status,
+    headers,
+    error: {
+      code,
+      message,
+      type: typeof errObj.Type === 'string' ? errObj.Type : undefined,
+      requestId: extractRequestId(headers, parsed),
+      raw: Object.keys(parsed).length === 0 && text.length > 0 ? text : parsed,
+    },
+  };
+}
+
+function deserializeRpcv2CborResponse(
+  response: RawHttpResponse,
+  headers: Record<string, string>,
+  ok: boolean,
+): DeserializedResponse {
+  const bytes = responseBodyToBytes(response.body);
+  const parsed: unknown = bytes.byteLength > 0 ? decodeCbor(bytes) : {};
+
+  if (ok) {
+    return { ok: true, status: response.status, data: parsed, headers };
+  }
+
+  const rec = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  const rawType = typeof rec.__type === 'string' ? rec.__type : undefined;
+  const code = rawType?.includes('#')
+    ? rawType.split('#')[1]
+    : (rawType ?? `HTTP_${response.status}`);
+  const message = typeof rec.message === 'string' ? rec.message : code;
+
+  return {
+    ok: false,
+    status: response.status,
+    headers,
+    error: {
+      code,
+      message,
+      type: rawType,
+      requestId: extractRequestId(headers, parsed),
+      raw: parsed,
+    },
+  };
 }
 
 /**
@@ -326,143 +517,14 @@ export function deserializeOperation(
   switch (protocol) {
     case 'restJson1':
     case 'awsJson1_0':
-    case 'awsJson1_1': {
-      const text = responseBodyToString(response.body).trim();
-      let parsed: unknown = {};
-      if (text.length > 0) {
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          parsed = text;
-        }
-      }
-
-      if (ok) {
-        return { ok: true, status: response.status, data: parsed, headers };
-      }
-
-      const rec = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-      const headerErrorType = headers['x-amzn-errortype']?.split(':')[0];
-      const bodyType = typeof rec.__type === 'string' ? rec.__type : undefined;
-      const cleanBodyType = bodyType?.includes('#') ? bodyType.split('#')[1] : bodyType;
-      const code =
-        headerErrorType ??
-        cleanBodyType ??
-        (typeof rec.code === 'string' ? rec.code : undefined) ??
-        `HTTP_${response.status}`;
-      const message =
-        (typeof rec.message === 'string' ? rec.message : undefined) ??
-        (typeof rec.Message === 'string' ? rec.Message : undefined) ??
-        (typeof parsed === 'string' ? parsed : code);
-
-      return {
-        ok: false,
-        status: response.status,
-        headers,
-        error: {
-          code,
-          message,
-          type: bodyType ?? headerErrorType,
-          requestId: extractRequestId(headers, parsed),
-          raw: parsed,
-        },
-      };
-    }
-
+    case 'awsJson1_1':
+      return deserializeJsonResponse(response, headers, ok);
     case 'restXml':
     case 'awsQuery':
-    case 'ec2Query': {
-      const text = responseBodyToString(response.body).trim();
-      const parsed = text.length > 0 ? parseXml(text) : {};
-
-      if (ok) {
-        let data: unknown = parsed;
-        if (protocol === 'awsQuery') {
-          const respKey = `${operation.name}Response`;
-          const resKey = `${operation.name}Result`;
-          const respNode = parsed[respKey];
-          if (respNode && typeof respNode === 'object') {
-            const respObj = respNode as Record<string, unknown>;
-            data = resKey in respObj ? respObj[resKey] : respObj;
-          }
-        } else if (protocol === 'ec2Query') {
-          const respKey = `${operation.name}Response`;
-          data = respKey in parsed ? parsed[respKey] : parsed;
-        } else {
-          // restXml: unwrap single root element if present
-          const keys = Object.keys(parsed);
-          if (keys.length === 1) {
-            data = parsed[keys[0]];
-          }
-        }
-        return { ok: true, status: response.status, data, headers };
-      }
-
-      // Normalize XML error shapes (ErrorResponse/Error, Response/Errors/Error, Error)
-      let errObj: Record<string, unknown> = {};
-      if (parsed.ErrorResponse && typeof parsed.ErrorResponse === 'object') {
-        const er = parsed.ErrorResponse as Record<string, unknown>;
-        if (er.Error && typeof er.Error === 'object') errObj = er.Error as Record<string, unknown>;
-      } else if (parsed.Response && typeof parsed.Response === 'object') {
-        const r = parsed.Response as Record<string, unknown>;
-        const errs = r.Errors as Record<string, unknown> | undefined;
-        const firstErr = Array.isArray(errs?.Error) ? errs.Error[0] : errs?.Error;
-        if (firstErr && typeof firstErr === 'object') errObj = firstErr as Record<string, unknown>;
-      } else if (parsed.Error && typeof parsed.Error === 'object') {
-        errObj = parsed.Error as Record<string, unknown>;
-      }
-
-      const code =
-        typeof errObj.Code === 'string' && errObj.Code ? errObj.Code : `HTTP_${response.status}`;
-      const message =
-        typeof errObj.Message === 'string' && errObj.Message ? errObj.Message : code;
-
-      return {
-        ok: false,
-        status: response.status,
-        headers,
-        error: {
-          code,
-          message,
-          type: typeof errObj.Type === 'string' ? errObj.Type : undefined,
-          requestId: extractRequestId(headers, parsed),
-          raw: parsed,
-        },
-      };
-    }
-
-    case 'rpcv2Cbor': {
-      const bytes = responseBodyToBytes(response.body);
-      let parsed: unknown = {};
-      if (bytes.byteLength > 0) {
-        parsed = decodeCbor(bytes);
-      }
-
-      if (ok) {
-        return { ok: true, status: response.status, data: parsed, headers };
-      }
-
-      const rec = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-      const rawType = typeof rec.__type === 'string' ? rec.__type : undefined;
-      const code = rawType?.includes('#')
-        ? rawType.split('#')[1]
-        : (rawType ?? `HTTP_${response.status}`);
-      const message = typeof rec.message === 'string' ? rec.message : code;
-
-      return {
-        ok: false,
-        status: response.status,
-        headers,
-        error: {
-          code,
-          message,
-          type: rawType,
-          requestId: extractRequestId(headers, parsed),
-          raw: parsed,
-        },
-      };
-    }
-
+    case 'ec2Query':
+      return deserializeXmlResponse(protocol, operation, response, headers, ok);
+    case 'rpcv2Cbor':
+      return deserializeRpcv2CborResponse(response, headers, ok);
     default: {
       const exhaustive: never = protocol;
       throw new Error(`Unsupported protocol: ${String(exhaustive)}`);

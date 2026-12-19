@@ -191,7 +191,60 @@ function formatDate(iso: string): string {
   return date.toLocaleString();
 }
 
-export function S3Console({ port, region }: S3ConsoleProps) {
+interface S3ObjectInspectorProps {
+  inspector: ObjectInspectorState;
+  onDownload: (key: string) => void;
+  onClose: () => void;
+}
+
+const S3ObjectInspector = ({ inspector, onDownload, onClose }: S3ObjectInspectorProps) => (
+  <div className="s3-inspector" aria-label="Object inspector">
+    <div className="s3-inspector-header">
+      <span className="s3-mono">{inspector.key}</span>
+      <div className="s3-actions">
+        <button type="button" className="s3-btn" onClick={() => onDownload(inspector.key)}>
+          <Download size={12} aria-hidden="true" />
+          Download
+        </button>
+        <button
+          type="button"
+          className="s3-btn s3-btn-icon"
+          onClick={onClose}
+          aria-label="Close inspector"
+        >
+          <X size={12} />
+        </button>
+      </div>
+    </div>
+    <div className="s3-inspector-meta">
+      <div>
+        <div className="s3-meta-label">Content-Type</div>
+        <div className="s3-meta-value">{inspector.contentType}</div>
+      </div>
+      <div>
+        <div className="s3-meta-label">Size</div>
+        <div className="s3-meta-value">{inspector.contentLength}</div>
+      </div>
+      <div>
+        <div className="s3-meta-label">ETag</div>
+        <div className="s3-meta-value">{inspector.etag}</div>
+      </div>
+      <div>
+        <div className="s3-meta-label">Last Modified</div>
+        <div className="s3-meta-value">{inspector.lastModified}</div>
+      </div>
+    </div>
+    {inspector.loading ? (
+      <div className="s3-empty">Loading object metadata &amp; preview…</div>
+    ) : inspector.preview !== null ? (
+      <pre className="s3-preview">{inspector.preview}</pre>
+    ) : inspector.previewNote ? (
+      <div className="s3-empty">{inspector.previewNote}</div>
+    ) : null}
+  </div>
+);
+
+export const S3Console = ({ port, region }: S3ConsoleProps) => {
   const [buckets, setBuckets] = useState<S3Bucket[]>([]);
   const [selectedBucket, setSelectedBucket] = useState<string | null>(null);
   const [prefix, setPrefix] = useState('');
@@ -880,54 +933,11 @@ export function S3Console({ port, region }: S3ConsoleProps) {
               </div>
 
               {inspector && (
-                <div className="s3-inspector" aria-label="Object inspector">
-                  <div className="s3-inspector-header">
-                    <span className="s3-mono">{inspector.key}</span>
-                    <div className="s3-actions">
-                      <button
-                        type="button"
-                        className="s3-btn"
-                        onClick={() => void handleDownloadObject(inspector.key)}
-                      >
-                        <Download size={12} aria-hidden="true" />
-                        Download
-                      </button>
-                      <button
-                        type="button"
-                        className="s3-btn s3-btn-icon"
-                        onClick={() => setInspector(null)}
-                        aria-label="Close inspector"
-                      >
-                        <X size={12} />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="s3-inspector-meta">
-                    <div>
-                      <div className="s3-meta-label">Content-Type</div>
-                      <div className="s3-meta-value">{inspector.contentType}</div>
-                    </div>
-                    <div>
-                      <div className="s3-meta-label">Size</div>
-                      <div className="s3-meta-value">{inspector.contentLength}</div>
-                    </div>
-                    <div>
-                      <div className="s3-meta-label">ETag</div>
-                      <div className="s3-meta-value">{inspector.etag}</div>
-                    </div>
-                    <div>
-                      <div className="s3-meta-label">Last Modified</div>
-                      <div className="s3-meta-value">{inspector.lastModified}</div>
-                    </div>
-                  </div>
-                  {inspector.loading ? (
-                    <div className="s3-empty">Loading object metadata &amp; preview…</div>
-                  ) : inspector.preview !== null ? (
-                    <pre className="s3-preview">{inspector.preview}</pre>
-                  ) : inspector.previewNote ? (
-                    <div className="s3-empty">{inspector.previewNote}</div>
-                  ) : null}
-                </div>
+                <S3ObjectInspector
+                  inspector={inspector}
+                  onDownload={(key) => void handleDownloadObject(key)}
+                  onClose={() => setInspector(null)}
+                />
               )}
             </div>
           )}

@@ -55,7 +55,9 @@ function findJsonFiles(dir, out = []) {
 function loadScores(scoresPath) {
   if (!scoresPath || !existsSync(scoresPath)) return {};
   const raw = readFileSync(scoresPath);
-  const text = scoresPath.endsWith('.gz') ? gunzipSync(raw).toString('utf8') : raw.toString('utf8');
+  const text = scoresPath.endsWith('.gz')
+    ? gunzipSync(raw, { maxOutputLength: 50 * 1024 * 1024 }).toString('utf8')
+    : raw.toString('utf8');
   const parsed = JSON.parse(text);
   const scores = {};
   if (Array.isArray(parsed)) {
@@ -75,6 +77,9 @@ function loadScores(scoresPath) {
 }
 
 function shallowClone(repoUrl, ref, dest) {
+  if (typeof ref !== 'string' || !ref || ref.startsWith('-')) {
+    throw new Error(`Invalid git ref: ${String(ref)}`);
+  }
   execFileSync('git', ['clone', '--depth', '1', '--branch', ref, repoUrl, dest], {
     stdio: 'inherit',
   });
