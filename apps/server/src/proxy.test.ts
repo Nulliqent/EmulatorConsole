@@ -211,4 +211,26 @@ describe('Fastify proxy endpoints', () => {
       }),
     ).rejects.toThrow(/Proxy response exceeds maximum size/);
   });
+
+  it('rejects when upstream response stream errors mid-transfer', async () => {
+    const abortServer = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-length': '100' });
+      res.write('partial');
+      res.destroy();
+    });
+    await new Promise<void>((resolve) => abortServer.listen(0, '127.0.0.1', resolve));
+    const abortPort = (abortServer.address() as AddressInfo).port;
+    try {
+      await expect(
+        executeProxyRequest({
+          port: abortPort,
+          useTls: false,
+          method: 'GET',
+          path: '/',
+        }),
+      ).rejects.toThrow();
+    } finally {
+      await new Promise<void>((resolve) => abortServer.close(() => resolve()));
+    }
+  });
 });

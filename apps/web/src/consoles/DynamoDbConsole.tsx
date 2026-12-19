@@ -40,6 +40,7 @@ export interface TableDescription {
 }
 
 export const DYNAMODB_SERVICE_MODEL = {
+  serviceShapeId: 'com.amazonaws.dynamodb#DynamoDB_20120810',
   serviceId: 'DynamoDB',
   sdkId: 'DynamoDB',
   arnNamespace: 'dynamodb',

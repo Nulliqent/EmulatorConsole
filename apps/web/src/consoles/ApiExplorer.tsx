@@ -27,6 +27,42 @@ export interface ExplorerServiceSpec {
   operations: ExplorerOperation[];
 }
 
+export type SmithyShapeSummary = {
+  type?: string;
+  members?: Record<string, { target: string; traits?: Record<string, unknown> }>;
+  traits?: Record<string, unknown>;
+};
+
+export type SmithyOperationSummary = {
+  name: string;
+  shapeId?: string;
+  input?: string;
+  output?: string;
+  errors?: string[];
+  http?: { method: string; uri: string; code?: number };
+  documentation?: string;
+  readonly?: boolean;
+  idempotent?: boolean;
+};
+
+export type SmithyModelBundle = {
+  serviceShapeId?: string;
+  serviceId: string;
+  endpointPrefix: string;
+  protocol: string;
+  version?: string;
+  operations: SmithyOperationSummary[];
+  shapes?: Record<string, SmithyShapeSummary>;
+};
+
+export type ModelSpecSource = 'model' | 'fallback';
+
+export type LoadedExplorerSpec = {
+  spec: ExplorerServiceSpec;
+  source: ModelSpecSource;
+  bundle?: SmithyModelBundle;
+};
+
 export interface ExplorerResponse {
   status: number;
   latencyMs: number;
@@ -182,6 +218,139 @@ export function getFallbackOperationsForService(serviceId: string): ExplorerServ
   };
 }
 
+const NUMERIC_SMITHY_TYPES = new Set([
+  'byte',
+  'short',
+  'integer',
+  'long',
+  'float',
+  'double',
+  'bigInteger',
+  'bigDecimal',
+]);
+
+const JSON_SMITHY_TYPES = new Set([
+  'list',
+  'set',
+  'map',
+  'structure',
+  'union',
+  'document',
+]);
+
+const ALLOWED_METHODS = new Set<ExplorerOperation['method']>([
+  'GET',
+  'POST',
+  'PUT',
+  'DELETE',
+  'PATCH',
+  'HEAD',
+]);
+
+function mapSmithyTypeToFieldType(shapeType?: string): ExplorerField['type'] {
+  if (!shapeType) return 'string';
+  if (NUMERIC_SMITHY_TYPES.has(shapeType)) return 'number';
+  if (shapeType === 'boolean') return 'boolean';
+  if (JSON_SMITHY_TYPES.has(shapeType)) return 'json';
+  return 'string';
+}
+
+function stripHtmlTags(text?: string): string | undefined {
+  if (!text) return undefined;
+  const cleaned = text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned || undefined;
+}
+
+function normalizeHttpMethod(method?: string): ExplorerOperation['method'] {
+  const upper = (method ?? 'POST').toUpperCase() as ExplorerOperation['method'];
+  return ALLOWED_METHODS.has(upper) ? upper : 'POST';
+}
+
+function extractOperationFields(
+  inputShapeId: string | undefined,
+  shapes: Record<string, SmithyShapeSummary>,
+): ExplorerField[] {
+  if (!inputShapeId) return [];
+  const members = shapes[inputShapeId]?.members;
+  if (!members) return [];
+
+  return Object.entries(members).map(([name, ref]) => {
+    const targetShape = shapes[ref.target];
+    const traits = ref.traits ?? {};
+    const doc =
+      typeof traits['smithy.api#documentation'] === 'string'
+        ? traits['smithy.api#documentation']
+        : typeof targetShape?.traits?.['smithy.api#documentation'] === 'string'
+          ? (targetShape.traits['smithy.api#documentation'] as string)
+          : undefined;
+    return {
+      name,
+      type: mapSmithyTypeToFieldType(targetShape?.type),
+      required: 'smithy.api#required' in traits,
+      description: stripHtmlTags(doc),
+    };
+  });
+}
+
+function isSmithyModelBundle(value: unknown): value is SmithyModelBundle {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.serviceId === 'string' &&
+    typeof candidate.protocol === 'string' &&
+    Array.isArray(candidate.operations)
+  );
+}
+
+export function modelBundleToExplorerSpec(bundle: SmithyModelBundle): ExplorerServiceSpec {
+  const shapes = bundle.shapes ?? {};
+  const operations: ExplorerOperation[] = bundle.operations.map((op) => ({
+    name: op.name,
+    method: normalizeHttpMethod(op.http?.method),
+    uri: op.http?.uri ?? '/',
+    description: stripHtmlTags(op.documentation),
+    fields: extractOperationFields(op.input, shapes),
+  }));
+
+  return {
+    serviceId: bundle.serviceId,
+    endpointPrefix: bundle.endpointPrefix || bundle.serviceId.toLowerCase(),
+    protocol: bundle.protocol,
+    operations,
+  };
+}
+
+export async function fetchServiceModelSpec(
+  serviceId: string,
+  signal?: AbortSignal,
+  fetchFn: typeof fetch = fetch,
+): Promise<LoadedExplorerSpec> {
+  const normalized = serviceId.trim().toLowerCase();
+  const fallback: LoadedExplorerSpec = {
+    spec: getFallbackOperationsForService(serviceId),
+    source: 'fallback',
+  };
+  if (!/^[a-z0-9][a-z0-9-]{0,99}$/.test(normalized)) {
+    return fallback;
+  }
+
+  try {
+    const res = await fetchFn(`/api/models/${encodeURIComponent(normalized)}`, { signal });
+    if (!res.ok) return fallback;
+    const data: unknown = await res.json();
+    if (!isSmithyModelBundle(data) || data.operations.length === 0) {
+      return fallback;
+    }
+    return {
+      spec: modelBundleToExplorerSpec(data),
+      source: 'model',
+      bundle: data,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 export function filterOperations(
   operations: ExplorerOperation[],
   query: string,
@@ -293,6 +462,108 @@ function getStatusClass(status: number): string {
   return 'api-explorer__status--danger';
 }
 
+interface ProxyInvokeEnvelope {
+  ok?: boolean;
+  status?: number;
+  data?: unknown;
+  error?: { code?: string; message?: string } | string;
+  headers?: Record<string, string>;
+}
+
+function isProxyInvokeEnvelope(value: unknown): value is ProxyInvokeEnvelope {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.status === 'number' &&
+    (typeof candidate.ok === 'boolean' || 'data' in candidate || 'error' in candidate)
+  );
+}
+
+function formatEnvelopePayload(envelope: ProxyInvokeEnvelope): string {
+  if (envelope.error !== undefined) {
+    return typeof envelope.error === 'string'
+      ? envelope.error
+      : JSON.stringify(envelope.error, null, 2);
+  }
+  if (envelope.data === undefined) return '';
+  return typeof envelope.data === 'string'
+    ? envelope.data
+    : JSON.stringify(envelope.data, null, 2);
+}
+
+function formatRawEnvelopeFallback(rawText: string, httpHeaders: Record<string, string>): string {
+  return formatResponseBody(rawText, httpHeaders['content-type'] ?? '');
+}
+
+export function unwrapProxyInvokeResponse(
+  httpStatus: number,
+  rawText: string,
+  httpHeaders: Record<string, string>,
+  latencyMs: number,
+): ExplorerResponse {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return {
+      status: httpStatus,
+      latencyMs,
+      headers: httpHeaders,
+      body: rawText,
+      formattedBody: formatRawEnvelopeFallback(rawText, httpHeaders),
+      diagnosis: diagnoseError(httpStatus, rawText),
+    };
+  }
+
+  if (!isProxyInvokeEnvelope(parsed)) {
+    return {
+      status: httpStatus,
+      latencyMs,
+      headers: httpHeaders,
+      body: rawText,
+      formattedBody: formatRawEnvelopeFallback(rawText, httpHeaders),
+      diagnosis: diagnoseError(httpStatus, rawText),
+    };
+  }
+
+  const effectiveStatus = parsed.status ?? httpStatus;
+  const headers = parsed.headers && typeof parsed.headers === 'object' ? parsed.headers : httpHeaders;
+  const bodyText = formatEnvelopePayload(parsed);
+  const contentType = headers['content-type'] ?? httpHeaders['content-type'] ?? '';
+  const formattedBody = formatResponseBody(bodyText, contentType);
+
+  return {
+    status: effectiveStatus,
+    latencyMs,
+    headers,
+    body: bodyText,
+    formattedBody,
+    diagnosis: diagnoseError(effectiveStatus, bodyText),
+  };
+}
+
+function buildInvokeServicePayload(
+  spec: ExplorerServiceSpec,
+  bundle: SmithyModelBundle | undefined,
+  selectedOp: ExplorerOperation,
+) {
+  return {
+    serviceShapeId:
+      bundle?.serviceShapeId ?? `com.amazonaws.${spec.endpointPrefix}#${spec.serviceId}`,
+    serviceId: spec.serviceId,
+    endpointPrefix: spec.endpointPrefix,
+    protocol: spec.protocol,
+    ...(bundle?.version ? { version: bundle.version } : {}),
+    operations: [
+      bundle?.operations.find((op) => op.name === selectedOp.name) ?? {
+        name: selectedOp.name,
+        http: { method: selectedOp.method, uri: selectedOp.uri },
+      },
+    ],
+    shapes: bundle?.shapes ?? {},
+  };
+}
+
 export function ApiExplorer({
   serviceId,
   operation: initialOperation,
@@ -300,7 +571,12 @@ export function ApiExplorer({
   region,
   onReplay,
 }: ApiExplorerProps) {
-  const spec = useMemo(() => getFallbackOperationsForService(serviceId), [serviceId]);
+  const [loaded, setLoaded] = useState<LoadedExplorerSpec>(() => ({
+    spec: getFallbackOperationsForService(serviceId),
+    source: 'fallback',
+  }));
+  const [loadingModel, setLoadingModel] = useState(false);
+  const spec = loaded.spec;
   const [search, setSearch] = useState('');
   const [selectedOpName, setSelectedOpName] = useState<string>(
     initialOperation && spec.operations.some((op) => op.name === initialOperation)
@@ -314,6 +590,29 @@ export function ApiExplorer({
   const [invoking, setInvoking] = useState(false);
   const [response, setResponse] = useState<ExplorerResponse | null>(null);
   const [history, setHistory] = useState<ExplorerHistoryEntry[]>([]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoaded({
+      spec: getFallbackOperationsForService(serviceId),
+      source: 'fallback',
+    });
+    setLoadingModel(true);
+
+    fetchServiceModelSpec(serviceId, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setLoaded(result);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoadingModel(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [serviceId]);
 
   const filteredOps = useMemo(
     () => filterOperations(spec.operations, search),
@@ -375,17 +674,7 @@ export function ApiExplorer({
           region,
           operationName: selectedOp.name,
           input: parsedInput,
-          service: {
-            serviceId: spec.serviceId,
-            endpointPrefix: spec.endpointPrefix,
-            protocol: spec.protocol,
-            operations: [
-              {
-                name: selectedOp.name,
-                http: { method: selectedOp.method, uri: selectedOp.uri },
-              },
-            ],
-          },
+          service: buildInvokeServicePayload(spec, loaded.bundle, selectedOp),
         }),
       });
 
@@ -395,24 +684,14 @@ export function ApiExplorer({
       res.headers.forEach((value, key) => {
         headersObj[key] = value;
       });
-      const contentType = headersObj['content-type'] ?? '';
-      const formattedBody = formatResponseBody(rawText, contentType);
-      const diagnosis = diagnoseError(res.status, rawText);
-
-      setResponse({
-        status: res.status,
-        latencyMs,
-        headers: headersObj,
-        body: rawText,
-        formattedBody,
-        diagnosis,
-      });
+      const unwrapped = unwrapProxyInvokeResponse(res.status, rawText, headersObj, latencyMs);
+      setResponse(unwrapped);
 
       const entry: ExplorerHistoryEntry = {
         id: `${Date.now()}-${selectedOp.name}`,
         serviceId: spec.serviceId,
         operation: selectedOp.name,
-        status: res.status,
+        status: unwrapped.status,
         latencyMs,
         timestamp: new Date().toISOString(),
         input: parsedInput,
@@ -451,6 +730,14 @@ export function ApiExplorer({
           <span>{region}</span>
           <span>•</span>
           <span>127.0.0.1:{port}</span>
+          <span>•</span>
+          <span>
+            {loadingModel
+              ? 'Loading model...'
+              : loaded.source === 'model'
+                ? 'Smithy model'
+                : 'Built-in fallback'}
+          </span>
         </span>
         <div className="api-explorer__spacer" />
         <div className="api-explorer__mode-toggle" role="group" aria-label="Payload mode">

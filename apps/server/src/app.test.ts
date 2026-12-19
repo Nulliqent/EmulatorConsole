@@ -1,8 +1,29 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
+import { MAX_MODEL_BUNDLE_BYTES, resolveModelBundle } from './models.js';
+
+async function withMockDockerSocket<T>(
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+  fn: (socketPath: string) => Promise<T>,
+): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), 'ec-app-docker-'));
+  const socketPath = join(dir, 'docker.sock');
+  const server = createServer(handler);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(socketPath, () => resolve());
+  });
+  try {
+    return await fn(socketPath);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 describe('@emulator-console/server', () => {
   it('returns healthy status from GET /api/health', async () => {
@@ -122,5 +143,262 @@ describe('@emulator-console/server', () => {
     } finally {
       await app.close();
     }
+  });
+
+  it('rejects invalid and path-traversal serviceId values with 400 on GET /api/models/:serviceId', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ec-models-'));
+    const app = buildApp({ modelsDir: dir });
+    try {
+      expect(resolveModelBundle('..', dir).kind).toBe('invalid');
+      expect(resolveModelBundle('../secret', dir).kind).toBe('invalid');
+      expect(resolveModelBundle('a'.repeat(101), dir).kind).toBe('invalid');
+
+      const invalidIds = [
+        '..%2Fsecret',
+        '..%5Csecret',
+        's3%2F..%2Fsecret',
+        'foo.bar',
+        '-invalid',
+        's3%00json',
+        'bad$id',
+      ];
+
+      for (const id of invalidIds) {
+        const res = await app.inject({
+          method: 'GET',
+          url: `/api/models/${id}`,
+        });
+        expect(res.statusCode, `expected 400 for serviceId=${id}`).toBe(400);
+        expect(res.json()).toMatchObject({ error: 'BadRequest' });
+      }
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns 404 when model bundle is missing from cache directory', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ec-models-'));
+    const app = buildApp({ modelsDir: dir });
+    try {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/models/athena',
+      });
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ error: 'ModelNotFound' });
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['cache-control']).toBe('no-store');
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('loads and returns compiled model bundle on GET /api/models/:serviceId', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ec-models-'));
+    const bundle = {
+      serviceShapeId: 'com.amazonaws.s3#AmazonS3',
+      serviceId: 'S3',
+      endpointPrefix: 's3',
+      protocol: 'restXml',
+      protocols: ['restXml'],
+      operations: [
+        {
+          name: 'ListBuckets',
+          shapeId: 'com.amazonaws.s3#ListBuckets',
+          errors: [],
+          http: { method: 'GET', uri: '/' },
+          documentation: 'Lists all buckets.',
+          readonly: true,
+          idempotent: true,
+        },
+      ],
+      shapes: {},
+    };
+    writeFileSync(join(dir, 's3.json'), JSON.stringify(bundle));
+
+    const app = buildApp({ modelsDir: dir });
+    try {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/models/S3',
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual(bundle);
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['cache-control']).toBe('no-store');
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects symlinks that escape the model cache directory with 400', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ec-models-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'ec-outside-'));
+    const secretFile = join(outsideDir, 'secret.json');
+    writeFileSync(secretFile, JSON.stringify({ serviceId: 'X', protocol: 'restJson1', operations: [] }));
+    symlinkSync(secretFile, join(dir, 'escaped.json'));
+
+    const app = buildApp({ modelsDir: dir });
+    try {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/models/escaped',
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ error: 'BadRequest' });
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns 500 when a cached model bundle contains invalid JSON', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ec-models-'));
+    writeFileSync(join(dir, 'broken.json'), '{not-json');
+
+    const app = buildApp({ modelsDir: dir });
+    try {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/models/broken',
+      });
+
+      expect(res.statusCode).toBe(500);
+      expect(res.json()).toMatchObject({ error: 'ModelLoadError' });
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects oversized model bundles exceeding MAX_MODEL_BUNDLE_BYTES', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ec-models-'));
+    const hugePath = join(dir, 'huge.json');
+    writeFileSync(hugePath, '{}');
+    truncateSync(hugePath, MAX_MODEL_BUNDLE_BYTES + 1);
+
+    const app = buildApp({ modelsDir: dir });
+    try {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/models/huge',
+      });
+      expect(res.statusCode).toBe(500);
+      expect(res.json()).toMatchObject({
+        error: 'ModelLoadError',
+        message: expect.stringContaining('exceeds maximum allowed size'),
+      });
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns 503 from Docker lifecycle endpoints when socket is unavailable', async () => {
+    const app = buildApp({ dockerSocketPath: '/nonexistent/docker.sock' });
+    try {
+      const listRes = await app.inject({
+        method: 'GET',
+        url: '/api/instances/docker/containers',
+      });
+      expect(listRes.statusCode).toBe(503);
+
+      const stopRes = await app.inject({
+        method: 'POST',
+        url: '/api/instances/docker/containers/aaaa1111bbbb2222cccc3333dddd4444/stop',
+      });
+      expect(stopRes.statusCode).toBe(503);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('returns 400 for invalid container IDs on Docker lifecycle routes', async () => {
+    const app = buildApp({ dockerSocketPath: '/nonexistent/docker.sock' });
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/instances/docker/containers/not-a-hex-id/restart',
+      });
+      expect(res.statusCode).toBe(400);
+
+      const logsRes = await app.inject({
+        method: 'GET',
+        url: '/api/instances/docker/containers/aaaa1111bbbb/logs?tail=abc',
+      });
+      expect(logsRes.statusCode).toBe(400);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('returns 403 for unrelated host containers and serves bounded logs for aws-emulator', async () => {
+    const EMULATOR_ID = 'aaaa1111bbbb2222cccc3333dddd4444';
+    const OTHER_ID = 'eeee5555ffff6666aaaa7777bbbb8888';
+
+    await withMockDockerSocket(
+      (req, res) => {
+        if (req.url === `/containers/${OTHER_ID}/json`) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              Id: OTHER_ID,
+              Config: { Image: 'postgres:16', Labels: {} },
+              State: { Running: true },
+            }),
+          );
+          return;
+        }
+        if (req.url === `/containers/${EMULATOR_ID}/json`) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              Id: EMULATOR_ID,
+              Config: { Image: 'ghcr.io/aws/aws-emulator:latest', Labels: {}, Tty: true },
+              State: { Running: true },
+            }),
+          );
+          return;
+        }
+        if (req.url?.startsWith(`/containers/${EMULATOR_ID}/logs`)) {
+          res.writeHead(200, { 'content-type': 'text/plain' });
+          res.end('emulator ready\n');
+          return;
+        }
+        res.writeHead(204);
+        res.end();
+      },
+      async (socketPath) => {
+        const app = buildApp({ dockerSocketPath: socketPath });
+        try {
+          const forbidden = await app.inject({
+            method: 'DELETE',
+            url: `/api/instances/docker/containers/${OTHER_ID}`,
+          });
+          expect(forbidden.statusCode).toBe(403);
+
+          const logsRes = await app.inject({
+            method: 'GET',
+            url: `/api/instances/docker/containers/${EMULATOR_ID}/logs?tail=25`,
+          });
+          expect(logsRes.statusCode).toBe(200);
+          expect(logsRes.json()).toEqual({
+            id: EMULATOR_ID,
+            tail: 25,
+            logs: 'emulator ready\n',
+            truncated: false,
+          });
+        } finally {
+          await app.close();
+        }
+      },
+    );
   });
 });

@@ -34,22 +34,22 @@ import {
 
 export const APP_TITLE = 'EmulatorConsole';
 
-const VIEW_LABELS: Record<Exclude<WorkbenchView, 'services'>, { title: string; detail: string }> = {
+export const VIEW_LABELS: Record<Exclude<WorkbenchView, 'services'>, { title: string; detail: string }> = {
   explorer: {
     title: 'Smithy API Explorer',
-    detail: 'Universal SigV4-signed operation explorer slot (#9).',
+    detail: 'Universal SigV4-signed operation explorer.',
   },
   traffic: {
     title: 'Live Traffic Inspector',
-    detail: 'Application debug proxy and error diagnosis stream slot (#14).',
+    detail: 'Application debug proxy and error diagnosis stream.',
   },
   cli: {
     title: 'AWS CLI Console',
-    detail: 'Pre-wired local AWS CLI workspace slot (#15).',
+    detail: 'Pre-wired local AWS CLI workspace.',
   },
   docker: {
     title: 'Emulator & Docker Manager',
-    detail: 'Multi-port local emulator instance and certificate manager slot (#15).',
+    detail: 'Multi-port local emulator instance and certificate manager.',
   },
 };
 
@@ -79,25 +79,29 @@ const ServiceConsoleRouter = ({ serviceId, port, region }: ServiceConsoleRouterP
   }
 };
 
-interface CliDrawerProps {
+export interface CliDrawerProps {
   workspaceMode: WorkspaceMode;
   cliPrefix: string;
+  targetPort: number;
 }
 
-const CliDrawer = ({ workspaceMode, cliPrefix }: CliDrawerProps) => (
-  <section
-    className={`ec-cli-drawer${workspaceMode === 'cli' ? ' is-full' : ''}`}
-    aria-label="AWS CLI Console"
-  >
-    <div className="ec-cli-bar">
-      <span>AWS CLI · https://127.0.0.1:9297</span>
-      <span>{workspaceMode === 'cli' ? 'Full' : 'Split'}</span>
-    </div>
-    <div className="ec-cli-body">
-      $ aws {cliPrefix} --endpoint-url https://127.0.0.1:9297
-    </div>
-  </section>
-);
+export const CliDrawer = ({ workspaceMode, cliPrefix, targetPort }: CliDrawerProps) => {
+  const endpointUrl = `https://127.0.0.1:${targetPort}`;
+  return (
+    <section
+      className={`ec-cli-drawer${workspaceMode === 'cli' ? ' is-full' : ''}`}
+      aria-label="AWS CLI Console"
+    >
+      <div className="ec-cli-bar">
+        <span>AWS CLI · {endpointUrl}</span>
+        <span>{workspaceMode === 'cli' ? 'Full' : 'Split'}</span>
+      </div>
+      <div className="ec-cli-body">
+        $ aws {cliPrefix} --endpoint-url {endpointUrl}
+      </div>
+    </section>
+  );
+};
 
 export const App = () => {
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
@@ -374,6 +378,7 @@ export const App = () => {
             <CliDrawer
               workspaceMode={workspaceMode}
               cliPrefix={activeService?.cliPrefix ?? 's3'}
+              targetPort={targetPort}
             />
           )}
         </div>

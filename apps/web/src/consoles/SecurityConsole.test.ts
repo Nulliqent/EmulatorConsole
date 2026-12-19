@@ -4,6 +4,8 @@ import {
   SECRETS_MANAGER_SERVICE_MODEL,
   SSM_SERVICE_MODEL,
   STS_SERVICE_MODEL,
+  extractCallerIdentity,
+  extractQueryList,
   invokeSecurityService,
 } from './SecurityConsole.js';
 
@@ -15,17 +17,19 @@ describe('SecurityConsole helpers', () => {
     expect(STS_SERVICE_MODEL.endpointPrefix).toBe('sts');
   });
 
-  it('posts operations to /api/proxy/invoke and returns output', async () => {
+  it('posts operations to /api/proxy/invoke with service.version and unwraps data envelope', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue({
       ok: true,
       status: 200,
       json: async () => ({
+        ok: true,
         status: 200,
-        output: {
+        data: {
           Account: '000000000000',
           Arn: 'arn:aws:iam::000000000000:root',
           UserId: '000000000000',
         },
+        headers: {},
       }),
     } as Response);
 
@@ -46,13 +50,16 @@ describe('SecurityConsole helpers', () => {
     expect(JSON.parse(String(init?.body))).toEqual({
       port: 4566,
       region: 'us-east-1',
-      service: STS_SERVICE_MODEL,
+      service: {
+        ...STS_SERVICE_MODEL,
+        version: STS_SERVICE_MODEL.apiVersion,
+      },
       operationName: 'GetCallerIdentity',
       input: {},
     });
   });
 
-  it('throws on proxy HTTP errors and service operation errors', async () => {
+  it('throws on proxy HTTP errors, service error objects, and ok:false / status>=400 envelopes', async () => {
     const httpErrFetch = vi.fn<typeof fetch>().mockResolvedValue({
       ok: false,
       status: 502,
@@ -74,7 +81,10 @@ describe('SecurityConsole helpers', () => {
       ok: true,
       status: 200,
       json: async () => ({
+        ok: false,
+        status: 400,
         error: { code: 'ParameterNotFound', message: 'Parameter not found' },
+        headers: {},
       }),
     } as Response);
 
@@ -88,5 +98,76 @@ describe('SecurityConsole helpers', () => {
         svcErrFetch,
       ),
     ).rejects.toThrow('Parameter not found');
+
+    const statusOnlyErrFetch = vi.fn<typeof fetch>().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: false,
+        status: 403,
+        headers: {},
+      }),
+    } as Response);
+
+    await expect(
+      invokeSecurityService(
+        4566,
+        'us-east-1',
+        IAM_SERVICE_MODEL,
+        'ListRoles',
+        {},
+        statusOnlyErrFetch,
+      ),
+    ).rejects.toThrow('HTTP 403');
+  });
+
+  it('extracts query lists across array, member array, single member, and empty payloads', () => {
+    expect(
+      extractQueryList<{ RoleName: string }>(
+        { ListRolesResponse: { ListRolesResult: { Roles: [{ RoleName: 'admin' }] } } },
+        'ListRolesResponse',
+        'ListRolesResult',
+        'Roles',
+      ),
+    ).toEqual([{ RoleName: 'admin' }]);
+
+    expect(
+      extractQueryList<{ UserName: string }>(
+        { ListUsersResult: { Users: { member: [{ UserName: 'alice' }, { UserName: 'bob' }] } } },
+        'ListUsersResponse',
+        'ListUsersResult',
+        'Users',
+      ),
+    ).toEqual([{ UserName: 'alice' }, { UserName: 'bob' }]);
+
+    expect(
+      extractQueryList<{ PolicyName: string }>(
+        { Policies: { member: { PolicyName: 'ReadOnly' } } },
+        'ListPoliciesResponse',
+        'ListPoliciesResult',
+        'Policies',
+      ),
+    ).toEqual([{ PolicyName: 'ReadOnly' }]);
+
+    expect(extractQueryList(null, 'R', 'Res', 'Items')).toEqual([]);
+  });
+
+  it('extracts caller identity from wrapped, result-level, and flat payloads', () => {
+    expect(
+      extractCallerIdentity({
+        GetCallerIdentityResponse: {
+          GetCallerIdentityResult: { Account: '111122223333', Arn: 'arn:1', UserId: 'u1' },
+        },
+      }),
+    ).toEqual({ Account: '111122223333', Arn: 'arn:1', UserId: 'u1' });
+
+    expect(
+      extractCallerIdentity({
+        GetCallerIdentityResult: { Account: '222233334444' },
+      }),
+    ).toEqual({ Account: '222233334444' });
+
+    expect(extractCallerIdentity({ Account: '333344445555' })).toEqual({ Account: '333344445555' });
+    expect(extractCallerIdentity(null)).toBeNull();
   });
 });

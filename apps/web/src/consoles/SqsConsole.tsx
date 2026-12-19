@@ -33,9 +33,10 @@ export type SqsOperationName =
   | 'DeleteMessage';
 
 export const SQS_SERVICE_MODEL = {
+  serviceShapeId: 'com.amazonaws.sqs#AmazonSQS',
   serviceId: 'SQS',
   endpointPrefix: 'sqs',
-  protocol: 'json_1_0' as const,
+  protocol: 'awsJson1_0' as const,
   targetPrefix: 'AmazonSQS',
   apiVersion: '2012-11-05',
   operations: [
@@ -102,7 +103,9 @@ export async function invokeSqs<T = Record<string, unknown>>(
   });
 
   const data = (await res.json()) as {
+    ok?: boolean;
     status?: number;
+    data?: T;
     output?: T;
     error?: { message?: string; code?: string };
     message?: string;
@@ -114,7 +117,12 @@ export async function invokeSqs<T = Record<string, unknown>>(
   if (data.error) {
     throw new Error(data.error.message ?? data.error.code ?? `SQS ${operationName} failed`);
   }
-  return (data.output ?? (data as unknown as T)) as T;
+  if (data.ok === false || (typeof data.status === 'number' && data.status >= 400)) {
+    throw new Error(
+      data.message ?? `SQS ${operationName} failed (HTTP ${data.status ?? 'error'})`,
+    );
+  }
+  return (data.data ?? data.output ?? (data as unknown as T)) as T;
 }
 
 export function SqsConsole({ port, region }: SqsConsoleProps) {

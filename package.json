@@ -13,9 +13,12 @@
     "typecheck": "pnpm -r typecheck",
     "dev:server": "pnpm --filter @emulator-console/server dev",
     "dev:web": "pnpm --filter @emulator-console/web dev",
-    "sync:models": "node scripts/sync-models.mjs"
+    "sync:models": "node scripts/sync-models.mjs",
+    "test:e2e": "playwright test",
+    "smoke:compose": "bash scripts/smoke-docker-compose.sh"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "typescript": "^5.7.3",
     "vitest": "^3.0.5"
   }
