@@ -12,6 +12,8 @@ import {
   isLoopbackHost,
 } from './proxy.js';
 import { resolveCatalog } from './catalog.js';
+import { defaultTrafficTap, type TrafficFilter } from './traffic.js';
+import { listEmulatorInstances } from './instances.js';
 
 export interface BuildAppOptions {
   emulatorHomeDir?: string;
@@ -183,6 +185,77 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
         message,
       });
     }
+  });
+
+  app.get('/api/traffic/status', async () => {
+    return defaultTrafficTap.getStatus();
+  });
+
+  app.get<{ Querystring: { filter?: string; limit?: string } }>(
+    '/api/traffic/entries',
+    async (request) => {
+      const rawFilter = request.query.filter;
+      const filter: TrafficFilter =
+        rawFilter === 'errors' || rawFilter === '501' ? rawFilter : 'all';
+      const parsedLimit = request.query.limit
+        ? Number.parseInt(request.query.limit, 10)
+        : undefined;
+      const limit =
+        parsedLimit !== undefined && Number.isFinite(parsedLimit) && parsedLimit > 0
+          ? parsedLimit
+          : undefined;
+      return {
+        entries: defaultTrafficTap.getEntries({ filter, limit }),
+      };
+    },
+  );
+
+  app.post<{ Body?: { targetPort?: number; tapPort?: number } }>(
+    '/api/traffic/start',
+    async (request, reply) => {
+      const body = request.body ?? {};
+      const targetPort = body.targetPort ?? 9297;
+      try {
+        const status = await defaultTrafficTap.start({
+          targetPort,
+          tapPort: body.tapPort,
+        });
+        return reply.code(200).send(status);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const isValidationError = message.startsWith('Invalid ');
+        return reply.code(isValidationError ? 400 : 500).send({
+          error: isValidationError ? 'BadRequest' : 'TrafficTapError',
+          message,
+        });
+      }
+    },
+  );
+
+  app.post('/api/traffic/stop', async () => {
+    return defaultTrafficTap.stop();
+  });
+
+  app.post('/api/traffic/clear', async () => {
+    defaultTrafficTap.clear();
+    return defaultTrafficTap.getStatus();
+  });
+
+  app.get<{ Querystring: { filter?: string } }>(
+    '/api/traffic/stream',
+    async (request, reply) => {
+      const rawFilter = request.query.filter;
+      const filter: TrafficFilter =
+        rawFilter === 'errors' || rawFilter === '501' ? rawFilter : 'all';
+      reply.hijack();
+      defaultTrafficTap.attachSseStream(reply.raw, filter);
+    },
+  );
+
+  app.get('/api/instances', async () => {
+    return listEmulatorInstances({
+      baseDir: options.emulatorHomeDir,
+    });
   });
 
   return app;
