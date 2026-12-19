@@ -1,8 +1,28 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
+
+async function withMockDockerSocket<T>(
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+  fn: (socketPath: string) => Promise<T>,
+): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), 'ec-app-docker-'));
+  const socketPath = join(dir, 'docker.sock');
+  const server = createServer(handler);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(socketPath, () => resolve());
+  });
+  try {
+    return await fn(socketPath);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 describe('@emulator-console/server', () => {
   it('returns healthy status from GET /api/health', async () => {
@@ -122,5 +142,106 @@ describe('@emulator-console/server', () => {
     } finally {
       await app.close();
     }
+  });
+
+  it('returns 503 from Docker lifecycle endpoints when socket is unavailable', async () => {
+    const app = buildApp({ dockerSocketPath: '/nonexistent/docker.sock' });
+    try {
+      const listRes = await app.inject({
+        method: 'GET',
+        url: '/api/instances/docker/containers',
+      });
+      expect(listRes.statusCode).toBe(503);
+
+      const stopRes = await app.inject({
+        method: 'POST',
+        url: '/api/instances/docker/containers/aaaa1111bbbb2222cccc3333dddd4444/stop',
+      });
+      expect(stopRes.statusCode).toBe(503);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('returns 400 for invalid container IDs on Docker lifecycle routes', async () => {
+    const app = buildApp({ dockerSocketPath: '/nonexistent/docker.sock' });
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/instances/docker/containers/not-a-hex-id/restart',
+      });
+      expect(res.statusCode).toBe(400);
+
+      const logsRes = await app.inject({
+        method: 'GET',
+        url: '/api/instances/docker/containers/aaaa1111bbbb/logs?tail=abc',
+      });
+      expect(logsRes.statusCode).toBe(400);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('returns 403 for unrelated host containers and serves bounded logs for aws-emulator', async () => {
+    const EMULATOR_ID = 'aaaa1111bbbb2222cccc3333dddd4444';
+    const OTHER_ID = 'eeee5555ffff6666aaaa7777bbbb8888';
+
+    await withMockDockerSocket(
+      (req, res) => {
+        if (req.url === `/containers/${OTHER_ID}/json`) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              Id: OTHER_ID,
+              Config: { Image: 'postgres:16', Labels: {} },
+              State: { Running: true },
+            }),
+          );
+          return;
+        }
+        if (req.url === `/containers/${EMULATOR_ID}/json`) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              Id: EMULATOR_ID,
+              Config: { Image: 'ghcr.io/aws/aws-emulator:latest', Labels: {}, Tty: true },
+              State: { Running: true },
+            }),
+          );
+          return;
+        }
+        if (req.url?.startsWith(`/containers/${EMULATOR_ID}/logs`)) {
+          res.writeHead(200, { 'content-type': 'text/plain' });
+          res.end('emulator ready\n');
+          return;
+        }
+        res.writeHead(204);
+        res.end();
+      },
+      async (socketPath) => {
+        const app = buildApp({ dockerSocketPath: socketPath });
+        try {
+          const forbidden = await app.inject({
+            method: 'DELETE',
+            url: `/api/instances/docker/containers/${OTHER_ID}`,
+          });
+          expect(forbidden.statusCode).toBe(403);
+
+          const logsRes = await app.inject({
+            method: 'GET',
+            url: `/api/instances/docker/containers/${EMULATOR_ID}/logs?tail=25`,
+          });
+          expect(logsRes.statusCode).toBe(200);
+          expect(logsRes.json()).toEqual({
+            id: EMULATOR_ID,
+            tail: 25,
+            logs: 'emulator ready\n',
+            truncated: false,
+          });
+        } finally {
+          await app.close();
+        }
+      },
+    );
   });
 });

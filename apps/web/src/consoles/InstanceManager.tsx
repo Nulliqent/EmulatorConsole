@@ -49,13 +49,89 @@ export interface DockerSocketStatus {
   reason: string | null;
 }
 
+export interface DockerContainerInfo {
+  id: string;
+  shortId: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  ports: number[];
+}
+
 export interface InstanceManagerProps {
   port: number;
   region: string;
   onSelectTarget?: (port: number, region: string) => void;
 }
 
-type DestructiveAction = 'restart' | 'remove';
+export type DockerLifecycleAction = 'start' | 'stop' | 'restart' | 'remove' | 'logs';
+export type DestructiveAction = 'stop' | 'restart' | 'remove';
+
+export const DEFAULT_DOCKER_LOG_TAIL = 200;
+
+export function requiresConfirmation(action: DockerLifecycleAction): action is DestructiveAction {
+  return action === 'stop' || action === 'restart' || action === 'remove';
+}
+
+export function getConfirmationDialogCopy(
+  action: DestructiveAction,
+  targetLabel: string,
+): { title: string; message: string; confirmLabel: string } {
+  switch (action) {
+    case 'stop':
+      return {
+        title: 'Stop emulator container?',
+        message: `Stopping ${targetLabel} wipes ephemeral in-memory state and may trigger key/CA rotation when the container is started again.`,
+        confirmLabel: 'Confirm stop',
+      };
+    case 'restart':
+      return {
+        title: 'Restart emulator container?',
+        message: `Restarting ${targetLabel} wipes ephemeral in-memory state and may trigger key/CA rotation.`,
+        confirmLabel: 'Confirm restart',
+      };
+    case 'remove':
+      return {
+        title: 'Remove emulator container?',
+        message: `Removing ${targetLabel} permanently wipes all in-memory state and triggers key/CA rotation for any replacement container.`,
+        confirmLabel: 'Confirm remove',
+      };
+  }
+}
+
+export function buildDockerActionRequest(
+  containerId: string,
+  action: DockerLifecycleAction,
+  tail: number = DEFAULT_DOCKER_LOG_TAIL,
+): { url: string; method: 'GET' | 'POST' | 'DELETE' } {
+  const encodedId = encodeURIComponent(containerId);
+  switch (action) {
+    case 'remove':
+      return { url: `/api/instances/docker/containers/${encodedId}`, method: 'DELETE' };
+    case 'logs':
+      return {
+        url: `/api/instances/docker/containers/${encodedId}/logs?tail=${encodeURIComponent(String(tail))}`,
+        method: 'GET',
+      };
+    case 'start':
+    case 'stop':
+    case 'restart':
+      return { url: `/api/instances/docker/containers/${encodedId}/${action}`, method: 'POST' };
+  }
+}
+
+export function canPerformDockerAction(
+  containerState: string,
+  action: DockerLifecycleAction,
+): boolean {
+  const normalized = containerState.toLowerCase();
+  if (action === 'logs' || action === 'remove') return true;
+  if (action === 'start') {
+    return normalized === 'exited' || normalized === 'created' || normalized === 'dead';
+  }
+  return normalized === 'running';
+}
 
 const SHELL_TABS: { id: ShellFormat; label: string }[] = [
   { id: 'bash', label: 'bash/zsh' },
@@ -142,6 +218,10 @@ export function InstanceManager({ port, region, onSelectTarget }: InstanceManage
     socketPath: '/var/run/docker.sock',
     reason: 'Docker socket not mounted',
   });
+  const [containers, setContainers] = useState<DockerContainerInfo[]>([]);
+  const [selectedContainerId, setSelectedContainerId] = useState<string | null>(null);
+  const [dockerLogs, setDockerLogs] = useState<{ text: string; truncated: boolean } | null>(null);
+  const [dockerBusy, setDockerBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [shell, setShell] = useState<ShellFormat>('bash');
   const [copied, setCopied] = useState(false);
@@ -150,10 +230,33 @@ export function InstanceManager({ port, region, onSelectTarget }: InstanceManage
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
 
+  const selectedContainer = useMemo(
+    () => containers.find((c) => c.id === selectedContainerId) ?? containers[0] ?? null,
+    [containers, selectedContainerId],
+  );
+
   const activeInstance = useMemo(
     () => instances.find((item) => item.port === port) ?? defaultPlaceholderInstance(port),
     [instances, port],
   );
+
+  const refreshDockerContainers = useCallback(async () => {
+    try {
+      const res = await fetch('/api/instances/docker/containers');
+      if (!res.ok) {
+        setContainers([]);
+        return;
+      }
+      const data = (await res.json()) as { containers?: DockerContainerInfo[] };
+      const list = Array.isArray(data.containers) ? data.containers : [];
+      setContainers(list);
+      setSelectedContainerId((prev) =>
+        prev && list.some((c) => c.id === prev) ? prev : (list[0]?.id ?? null),
+      );
+    } catch {
+      setContainers([]);
+    }
+  }, []);
 
   const refreshInstances = useCallback(
     async (extraPorts: number[] = []) => {
@@ -175,6 +278,13 @@ export function InstanceManager({ port, region, onSelectTarget }: InstanceManage
         }
         if (data.docker) {
           setDocker(data.docker);
+          if (data.docker.available) {
+            await refreshDockerContainers();
+          } else {
+            setContainers([]);
+            setSelectedContainerId(null);
+            setDockerLogs(null);
+          }
         }
       } catch {
         // Server endpoint may not be wired yet; keep current local state.
@@ -182,7 +292,7 @@ export function InstanceManager({ port, region, onSelectTarget }: InstanceManage
         setLoading(false);
       }
     },
-    [instances, port],
+    [instances, port, refreshDockerContainers],
   );
 
   useEffect(() => {
@@ -231,30 +341,59 @@ export function InstanceManager({ port, region, onSelectTarget }: InstanceManage
     setPendingAction(null);
   }, []);
 
+  const executeDockerAction = useCallback(
+    async (action: DockerLifecycleAction) => {
+      if (!selectedContainer) return;
+      setDockerBusy(true);
+      setActionNotice(`Running Docker ${action} on ${selectedContainer.name}…`);
+      try {
+        const req = buildDockerActionRequest(selectedContainer.id, action);
+        const res = await fetch(req.url, { method: req.method });
+        if (!res.ok) {
+          const payload = (await res.json().catch(() => null)) as { message?: string } | null;
+          setActionNotice(payload?.message ?? `Docker ${action} failed (HTTP ${res.status}).`);
+          return;
+        }
+        if (action === 'logs') {
+          const payload = (await res.json()) as { logs?: string; truncated?: boolean };
+          setDockerLogs({
+            text: payload.logs ?? '',
+            truncated: payload.truncated === true,
+          });
+          setActionNotice(
+            payload.truncated
+              ? `Loaded bounded logs for ${selectedContainer.name} (truncated at 16 MiB cap).`
+              : `Loaded logs for ${selectedContainer.name}.`,
+          );
+          return;
+        }
+        setActionNotice(`Completed Docker ${action} for ${selectedContainer.name}.`);
+        await refreshDockerContainers();
+      } catch {
+        setActionNotice(`Docker ${action} request failed (socket unavailable).`);
+      } finally {
+        setDockerBusy(false);
+      }
+    },
+    [refreshDockerContainers, selectedContainer],
+  );
+
   const handleConfirmAction = useCallback(async () => {
     if (!pendingAction) return;
     const action = pendingAction;
     closeConfirmDialog();
-    setActionNotice(`Requested Docker ${action} for instance on port ${port}.`);
-    try {
-      await fetch(`/api/instances/${port}/docker/${action}`, { method: 'POST' });
-    } catch {
-      setActionNotice(`Docker ${action} request failed (endpoint not wired or socket unavailable).`);
-    }
-  }, [closeConfirmDialog, pendingAction, port]);
+    await executeDockerAction(action);
+  }, [closeConfirmDialog, executeDockerAction, pendingAction]);
 
-  const handleNonDestructiveDocker = useCallback(
-    async (action: 'start' | 'stop' | 'logs') => {
-      setActionNotice(`Requested Docker ${action} for instance on port ${port}.`);
-      try {
-        await fetch(`/api/instances/${port}/docker/${action}`, {
-          method: action === 'logs' ? 'GET' : 'POST',
-        });
-      } catch {
-        setActionNotice(`Docker ${action} request failed (endpoint not wired or socket unavailable).`);
+  const handleDockerButton = useCallback(
+    (action: DockerLifecycleAction) => {
+      if (requiresConfirmation(action)) {
+        openConfirmDialog(action);
+        return;
       }
+      void executeDockerAction(action);
     },
-    [port],
+    [executeDockerAction, openConfirmDialog],
   );
 
   return (
@@ -444,79 +583,129 @@ export function InstanceManager({ port, region, onSelectTarget }: InstanceManage
         <div className="im-card-body">
           <p className="im-docker-notice">
             {docker.available
-              ? `Connected to ${docker.socketPath}. Destructive actions (Restart, Remove) require confirmation and may wipe ephemeral emulator state.`
+              ? `Connected to ${docker.socketPath}. Actions are strictly scoped to aws-emulator containers. Stop, Restart, and Remove require confirmation and warn of in-memory state wipe and key/CA rotation.`
               : `${docker.reason ?? 'Docker socket unavailable'} at ${docker.socketPath}. EmulatorConsole runs in attach-only mode without Docker privileges.`}
           </p>
+          {docker.available ? (
+            containers.length > 0 ? (
+              <div className="im-docker-actions">
+                <select
+                  aria-label="Select aws-emulator container"
+                  className="im-input"
+                  style={{ width: 'auto', minWidth: 220 }}
+                  value={selectedContainer?.id ?? ''}
+                  onChange={(e) => {
+                    setSelectedContainerId(e.target.value);
+                    setDockerLogs(null);
+                  }}
+                >
+                  {containers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.shortId}) — {c.state}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <p className="im-subtitle">
+                No existing containers matched the aws-emulator label/image allowlist.
+              </p>
+            )
+          ) : null}
           <div className="im-docker-actions">
             <button
               type="button"
               className="im-btn"
-              disabled={!docker.available}
-              onClick={() => void handleNonDestructiveDocker('start')}
+              disabled={
+                !docker.available ||
+                !selectedContainer ||
+                dockerBusy ||
+                !canPerformDockerAction(selectedContainer.state, 'start')
+              }
+              onClick={() => handleDockerButton('start')}
             >
               <Play size={12} /> Start
             </button>
             <button
               type="button"
-              className="im-btn"
-              disabled={!docker.available}
-              onClick={() => void handleNonDestructiveDocker('stop')}
+              className="im-btn im-btn-danger"
+              disabled={
+                !docker.available ||
+                !selectedContainer ||
+                dockerBusy ||
+                !canPerformDockerAction(selectedContainer.state, 'stop')
+              }
+              onClick={() => handleDockerButton('stop')}
             >
               <Square size={12} /> Stop
             </button>
             <button
               type="button"
               className="im-btn im-btn-danger"
-              disabled={!docker.available}
-              onClick={() => openConfirmDialog('restart')}
+              disabled={
+                !docker.available ||
+                !selectedContainer ||
+                dockerBusy ||
+                !canPerformDockerAction(selectedContainer.state, 'restart')
+              }
+              onClick={() => handleDockerButton('restart')}
             >
               <RotateCcw size={12} /> Restart
             </button>
             <button
               type="button"
               className="im-btn im-btn-danger"
-              disabled={!docker.available}
-              onClick={() => openConfirmDialog('remove')}
+              disabled={!docker.available || !selectedContainer || dockerBusy}
+              onClick={() => handleDockerButton('remove')}
             >
               <Trash2 size={12} /> Remove
             </button>
             <button
               type="button"
               className="im-btn"
-              disabled={!docker.available}
-              onClick={() => void handleNonDestructiveDocker('logs')}
+              disabled={!docker.available || !selectedContainer || dockerBusy}
+              onClick={() => handleDockerButton('logs')}
             >
               <FileText size={12} /> Logs
             </button>
           </div>
           {actionNotice ? <p className="im-subtitle">{actionNotice}</p> : null}
+          {dockerLogs ? (
+            <pre className="im-code-block" aria-label="Container logs">
+              {dockerLogs.text || '(no log output)'}
+            </pre>
+          ) : null}
         </div>
       </section>
 
-      <dialog ref={dialogRef} className="im-dialog" aria-labelledby="im-dialog-title">
-        <div className="im-dialog-body">
-          <h4 id="im-dialog-title" className="im-dialog-title">
-            {pendingAction === 'remove' ? 'Remove emulator container?' : 'Restart emulator container?'}
-          </h4>
-          <p className="im-dialog-text">
-            {pendingAction === 'remove'
-              ? `Removing the container for port ${port} will permanently wipe all in-memory emulator state.`
-              : `Restarting the container for port ${port} may clear ephemeral in-memory state.`}
-          </p>
-        </div>
-        <div className="im-dialog-actions">
-          <button type="button" className="im-btn" onClick={closeConfirmDialog}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="im-btn im-btn-danger"
-            onClick={() => void handleConfirmAction()}
-          >
-            Confirm {pendingAction}
-          </button>
-        </div>
-      </dialog>
+      {(() => {
+        const targetLabel = selectedContainer
+          ? `${selectedContainer.name} (${selectedContainer.shortId})`
+          : `port ${port}`;
+        const copy = getConfirmationDialogCopy(pendingAction ?? 'restart', targetLabel);
+        return (
+          <dialog ref={dialogRef} className="im-dialog" aria-labelledby="im-dialog-title">
+            <div className="im-dialog-body">
+              <h4 id="im-dialog-title" className="im-dialog-title">
+                {copy.title}
+              </h4>
+              <p className="im-dialog-text">{copy.message}</p>
+            </div>
+            <div className="im-dialog-actions">
+              <button type="button" className="im-btn" onClick={closeConfirmDialog}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="im-btn im-btn-danger"
+                onClick={() => void handleConfirmAction()}
+              >
+                {copy.confirmLabel}
+              </button>
+            </div>
+          </dialog>
+        );
+      })()}
     </div>
   );
 }

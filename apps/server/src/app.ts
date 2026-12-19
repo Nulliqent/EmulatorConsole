@@ -14,10 +14,38 @@ import {
 import { resolveCatalog } from './catalog.js';
 import { defaultTrafficTap, type TrafficFilter } from './traffic.js';
 import { listEmulatorInstances } from './instances.js';
+import {
+  DockerError,
+  getDockerContainerLogs,
+  listDockerContainers,
+  runDockerContainerAction,
+  type DockerLifecycleAction,
+} from './docker.js';
 
 export interface BuildAppOptions {
   emulatorHomeDir?: string;
   catalogPath?: string;
+  dockerSocketPath?: string;
+}
+
+function sendDockerError(reply: import('fastify').FastifyReply, err: unknown) {
+  if (err instanceof DockerError) {
+    const label =
+      err.statusCode === 400
+        ? 'BadRequest'
+        : err.statusCode === 403
+          ? 'Forbidden'
+          : err.statusCode === 404
+            ? 'NotFound'
+            : err.statusCode === 409
+              ? 'Conflict'
+              : err.statusCode === 503
+                ? 'ServiceUnavailable'
+                : 'DockerError';
+    return reply.code(err.statusCode).send({ error: label, message: err.message });
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return reply.code(502).send({ error: 'DockerError', message });
 }
 
 interface RawProxyBody {
@@ -263,8 +291,68 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   app.get('/api/instances', async () => {
     return listEmulatorInstances({
       baseDir: options.emulatorHomeDir,
+      dockerSocketPath: options.dockerSocketPath,
     });
   });
+
+  app.get('/api/instances/docker/containers', async (_request, reply) => {
+    try {
+      const containers = await listDockerContainers(options.dockerSocketPath);
+      return reply.code(200).send({ containers });
+    } catch (err) {
+      return sendDockerError(reply, err);
+    }
+  });
+
+  const handleLifecycle = async (
+    id: string,
+    action: DockerLifecycleAction,
+    reply: import('fastify').FastifyReply,
+  ) => {
+    try {
+      const result = await runDockerContainerAction(id, action, options.dockerSocketPath);
+      return reply.code(200).send(result);
+    } catch (err) {
+      return sendDockerError(reply, err);
+    }
+  };
+
+  app.post<{ Params: { id: string } }>(
+    '/api/instances/docker/containers/:id/start',
+    async (request, reply) => handleLifecycle(request.params.id, 'start', reply),
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/instances/docker/containers/:id/stop',
+    async (request, reply) => handleLifecycle(request.params.id, 'stop', reply),
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/instances/docker/containers/:id/restart',
+    async (request, reply) => handleLifecycle(request.params.id, 'restart', reply),
+  );
+
+  app.delete<{ Params: { id: string } }>(
+    '/api/instances/docker/containers/:id',
+    async (request, reply) => handleLifecycle(request.params.id, 'remove', reply),
+  );
+
+  app.get<{ Params: { id: string }; Querystring: { tail?: string } }>(
+    '/api/instances/docker/containers/:id/logs',
+    async (request, reply) => {
+      const rawTail = request.query.tail;
+      const tail = rawTail === undefined ? undefined : /^\d+$/.test(rawTail) ? Number.parseInt(rawTail, 10) : Number.NaN;
+      try {
+        const result = await getDockerContainerLogs(request.params.id, {
+          socketPath: options.dockerSocketPath,
+          tail,
+        });
+        return reply.code(200).send(result);
+      } catch (err) {
+        return sendDockerError(reply, err);
+      }
+    },
+  );
 
   return app;
 }
