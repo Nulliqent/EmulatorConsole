@@ -10,18 +10,20 @@ export interface SecurityConsoleProps {
 }
 
 export interface ServiceModelDescriptor {
+  serviceShapeId?: string;
   serviceId: string;
   endpointPrefix: string;
-  protocol: 'json_1_0' | 'json_1_1' | 'rest_xml' | 'query';
+  protocol: 'awsJson1_0' | 'awsJson1_1' | 'restXml' | 'awsQuery';
   targetPrefix?: string;
   apiVersion: string;
   operations: Array<{ name: string; http: { method: string; uri: string } }>;
 }
 
 export const SECRETS_MANAGER_SERVICE_MODEL: ServiceModelDescriptor = {
+  serviceShapeId: 'com.amazonaws.secretsmanager#secretsmanager',
   serviceId: 'Secrets Manager',
   endpointPrefix: 'secretsmanager',
-  protocol: 'json_1_1',
+  protocol: 'awsJson1_1',
   targetPrefix: 'secretsmanager',
   apiVersion: '2017-10-17',
   operations: [
@@ -33,9 +35,10 @@ export const SECRETS_MANAGER_SERVICE_MODEL: ServiceModelDescriptor = {
 };
 
 export const SSM_SERVICE_MODEL: ServiceModelDescriptor = {
+  serviceShapeId: 'com.amazonaws.ssm#AmazonSSM',
   serviceId: 'SSM',
   endpointPrefix: 'ssm',
-  protocol: 'json_1_1',
+  protocol: 'awsJson1_1',
   targetPrefix: 'AmazonSSM',
   apiVersion: '2014-11-06',
   operations: [
@@ -47,9 +50,10 @@ export const SSM_SERVICE_MODEL: ServiceModelDescriptor = {
 };
 
 export const IAM_SERVICE_MODEL: ServiceModelDescriptor = {
+  serviceShapeId: 'com.amazonaws.iam#AmazonIdentityManagementV20100508',
   serviceId: 'IAM',
   endpointPrefix: 'iam',
-  protocol: 'query',
+  protocol: 'awsQuery',
   apiVersion: '2010-05-08',
   operations: [
     { name: 'ListRoles', http: { method: 'POST', uri: '/' } },
@@ -59,9 +63,10 @@ export const IAM_SERVICE_MODEL: ServiceModelDescriptor = {
 };
 
 export const STS_SERVICE_MODEL: ServiceModelDescriptor = {
+  serviceShapeId: 'com.amazonaws.sts#AWSSecurityTokenServiceV20110615',
   serviceId: 'STS',
   endpointPrefix: 'sts',
-  protocol: 'query',
+  protocol: 'awsQuery',
   apiVersion: '2011-06-15',
   operations: [
     { name: 'GetCallerIdentity', http: { method: 'POST', uri: '/' } },
@@ -135,6 +140,7 @@ export async function invokeSecurityService<T = Record<string, unknown>>(
 
   const data = (await res.json()) as {
     status?: number;
+    data?: T;
     output?: T;
     error?: { message?: string; code?: string };
     message?: string;
@@ -148,7 +154,7 @@ export async function invokeSecurityService<T = Record<string, unknown>>(
       data.error.message ?? data.error.code ?? `${service.serviceId} ${operationName} failed`,
     );
   }
-  return (data.output ?? (data as unknown as T)) as T;
+  return (data.data ?? data.output ?? (data as unknown as T)) as T;
 }
 
 type BannerState = { kind: 'error' | 'success' | 'info'; text: string } | null;
@@ -622,6 +628,42 @@ const SsmTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
   );
 };
 
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function extractQueryList<T>(
+  payload: unknown,
+  responseKey: string,
+  resultKey: string,
+  listKey: string,
+): T[] {
+  const root = asRecord(payload);
+  if (!root) return [];
+  const wrapped = asRecord(root[responseKey]);
+  const result = asRecord(wrapped?.[resultKey]) ?? asRecord(root[resultKey]) ?? root;
+  const rawList = result[listKey];
+  if (Array.isArray(rawList)) return rawList as T[];
+  const listObj = asRecord(rawList);
+  const member = listObj?.member;
+  if (Array.isArray(member)) return member as T[];
+  if (member !== undefined && member !== null) return [member as T];
+  return [];
+}
+
+function extractCallerIdentity(payload: unknown): CallerIdentity | null {
+  const root = asRecord(payload);
+  if (!root) return null;
+  const wrapped = asRecord(root.GetCallerIdentityResponse);
+  const result =
+    asRecord(wrapped?.GetCallerIdentityResult) ??
+    asRecord(root.GetCallerIdentityResult) ??
+    root;
+  return result as CallerIdentity;
+}
+
 const IamStsTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
   const [identity, setIdentity] = useState<CallerIdentity | null>(null);
   const [roles, setRoles] = useState<IamRoleSummary[]>([]);
@@ -633,34 +675,45 @@ const IamStsTabPanel = ({ port, region, onBanner }: SecurityTabPanelProps) => {
     setIamLoading(true);
     try {
       const [idRes, rolesRes, usersRes, policiesRes] = await Promise.allSettled([
-        invokeSecurityService<CallerIdentity>(port, region, STS_SERVICE_MODEL, 'GetCallerIdentity', {}),
-        invokeSecurityService<{ Roles?: IamRoleSummary[] }>(
-          port,
-          region,
-          IAM_SERVICE_MODEL,
-          'ListRoles',
-          {},
-        ),
-        invokeSecurityService<{ Users?: IamUserSummary[] }>(
-          port,
-          region,
-          IAM_SERVICE_MODEL,
-          'ListUsers',
-          {},
-        ),
-        invokeSecurityService<{ Policies?: IamPolicySummary[] }>(
-          port,
-          region,
-          IAM_SERVICE_MODEL,
-          'ListPolicies',
-          {},
-        ),
+        invokeSecurityService<unknown>(port, region, STS_SERVICE_MODEL, 'GetCallerIdentity', {}),
+        invokeSecurityService<unknown>(port, region, IAM_SERVICE_MODEL, 'ListRoles', {}),
+        invokeSecurityService<unknown>(port, region, IAM_SERVICE_MODEL, 'ListUsers', {}),
+        invokeSecurityService<unknown>(port, region, IAM_SERVICE_MODEL, 'ListPolicies', {}),
       ]);
 
-      if (idRes.status === 'fulfilled') setIdentity(idRes.value);
-      if (rolesRes.status === 'fulfilled') setRoles(rolesRes.value.Roles ?? []);
-      if (usersRes.status === 'fulfilled') setUsers(usersRes.value.Users ?? []);
-      if (policiesRes.status === 'fulfilled') setPolicies(policiesRes.value.Policies ?? []);
+      if (idRes.status === 'fulfilled') {
+        setIdentity(extractCallerIdentity(idRes.value));
+      }
+      if (rolesRes.status === 'fulfilled') {
+        setRoles(
+          extractQueryList<IamRoleSummary>(
+            rolesRes.value,
+            'ListRolesResponse',
+            'ListRolesResult',
+            'Roles',
+          ),
+        );
+      }
+      if (usersRes.status === 'fulfilled') {
+        setUsers(
+          extractQueryList<IamUserSummary>(
+            usersRes.value,
+            'ListUsersResponse',
+            'ListUsersResult',
+            'Users',
+          ),
+        );
+      }
+      if (policiesRes.status === 'fulfilled') {
+        setPolicies(
+          extractQueryList<IamPolicySummary>(
+            policiesRes.value,
+            'ListPoliciesResponse',
+            'ListPoliciesResult',
+            'Policies',
+          ),
+        );
+      }
 
       const firstErr = [idRes, rolesRes, usersRes, policiesRes].find(
         (r): r is PromiseRejectedResult => r.status === 'rejected',

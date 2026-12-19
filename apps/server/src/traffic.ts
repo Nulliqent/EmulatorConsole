@@ -43,6 +43,7 @@ export interface TrafficTapStartOptions {
   targetPort: number;
   targetProtocol?: 'http' | 'https';
   maxEntries?: number;
+  emulatorHomeDir?: string;
 }
 
 export interface TrafficQueryOptions {
@@ -346,6 +347,7 @@ export class TrafficTapManager {
   private targetPort: number | null = null;
   private targetProtocol: 'http' | 'https' = 'https';
   private maxEntries = DEFAULT_MAX_ENTRIES;
+  private emulatorHomeDir: string | undefined;
   private entries: TrafficEntry[] = [];
   private nextId = 1;
   private emitter = new EventEmitter();
@@ -477,6 +479,7 @@ export class TrafficTapManager {
     this.tapPort = tapPort;
     this.targetPort = targetPort;
     this.targetProtocol = targetProtocol;
+    this.emulatorHomeDir = options.emulatorHomeDir;
 
     const server = http.createServer((req, res) => {
       void this.handleProxyRequest(req, res);
@@ -564,7 +567,7 @@ export class TrafficTapManager {
     const agent =
       this.targetProtocol === 'https'
         ? new https.Agent({
-            ca: loadEmulatorCa(targetPort),
+            ca: loadEmulatorCa(targetPort, this.emulatorHomeDir),
             rejectUnauthorized: true,
           })
         : undefined;

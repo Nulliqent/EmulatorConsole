@@ -294,6 +294,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
         const status = await defaultTrafficTap.start({
           targetPort,
           tapPort: body.tapPort,
+          emulatorHomeDir: options.emulatorHomeDir,
         });
         return reply.code(200).send(status);
       } catch (err) {
