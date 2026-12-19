@@ -41,8 +41,12 @@ export interface SerializeOperationInput {
 }
 
 function getServiceShortName(service: ParsedServiceModel): string {
-  const hashIndex = service.serviceShapeId.indexOf('#');
-  return hashIndex >= 0 ? service.serviceShapeId.slice(hashIndex + 1) : service.serviceId;
+  if (typeof service.serviceShapeId === 'string') {
+    const hashIndex = service.serviceShapeId.indexOf('#');
+    if (hashIndex >= 0) return service.serviceShapeId.slice(hashIndex + 1);
+  }
+  const targetPrefix = (service as { targetPrefix?: string }).targetPrefix;
+  return typeof targetPrefix === 'string' && targetPrefix ? targetPrefix : service.serviceId;
 }
 
 function getInputMembers(

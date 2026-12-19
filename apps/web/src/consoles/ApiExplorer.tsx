@@ -46,6 +46,7 @@ export type SmithyOperationSummary = {
 };
 
 export type SmithyModelBundle = {
+  serviceShapeId?: string;
   serviceId: string;
   endpointPrefix: string;
   protocol: string;
@@ -571,6 +572,9 @@ export function ApiExplorer({
           operationName: selectedOp.name,
           input: parsedInput,
           service: {
+            serviceShapeId:
+              loaded.bundle?.serviceShapeId ??
+              `com.amazonaws.${spec.endpointPrefix}#${spec.serviceId}`,
             serviceId: spec.serviceId,
             endpointPrefix: spec.endpointPrefix,
             protocol: spec.protocol,
