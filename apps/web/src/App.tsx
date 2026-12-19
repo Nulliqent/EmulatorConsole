@@ -6,6 +6,13 @@ import { QuickJumpDialog } from './components/QuickJumpDialog.js';
 import { ServiceDrawer } from './components/ServiceDrawer.js';
 import { ServiceInfoDrawer } from './components/ServiceInfoDrawer.js';
 import { ServiceTabs } from './components/ServiceTabs.js';
+import { ApiExplorer } from './consoles/ApiExplorer.js';
+import { DynamoDbConsole } from './consoles/DynamoDbConsole.js';
+import { InstanceManager } from './consoles/InstanceManager.js';
+import { S3Console } from './consoles/S3Console.js';
+import { SecurityConsole } from './consoles/SecurityConsole.js';
+import { SqsConsole } from './consoles/SqsConsole.js';
+import { TrafficInspector } from './consoles/TrafficInspector.js';
 import {
   DEFAULT_OPEN_TAB_IDS,
   DEFAULT_PINNED_IDS,
@@ -66,6 +73,12 @@ export function App() {
     loadActiveServiceId(DEFAULT_OPEN_TAB_IDS[0]),
   );
   const [infoOpenMap, setInfoOpenMap] = useState<Record<string, boolean>>({});
+  const [targetPort, setTargetPort] = useState<number>(9297);
+  const [targetRegion, setTargetRegion] = useState<string>('us-east-1');
+  const [explorerTarget, setExplorerTarget] = useState<{
+    serviceId: string;
+    operation?: string;
+  } | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -246,15 +259,37 @@ export function App() {
 
                     <ServiceInfoDrawer service={activeService} open={isInfoOpen} />
 
-                    <section className="ec-slot" aria-label="Service workbench slot">
-                      <h2 className="ec-slot-heading">
-                        {activeService.serviceId} Console Workspace
-                      </h2>
-                      <p className="ec-slot-text">
-                        Interactive console views for S3, DynamoDB, SQS, Secrets Manager, SSM,
-                        IAM/STS, and the universal Smithy API Explorer plug into this slot.
-                      </p>
-                    </section>
+                    {activeService.id === 's3' ? (
+                      <S3Console port={targetPort} region={targetRegion} />
+                    ) : activeService.id === 'dynamodb' ? (
+                      <DynamoDbConsole port={targetPort} region={targetRegion} />
+                    ) : activeService.id === 'sqs' ? (
+                      <SqsConsole port={targetPort} region={targetRegion} />
+                    ) : activeService.id === 'secretsmanager' ? (
+                      <SecurityConsole
+                        port={targetPort}
+                        region={targetRegion}
+                        initialTab="secrets"
+                      />
+                    ) : activeService.id === 'ssm' ? (
+                      <SecurityConsole
+                        port={targetPort}
+                        region={targetRegion}
+                        initialTab="ssm"
+                      />
+                    ) : activeService.id === 'iam' || activeService.id === 'sts' ? (
+                      <SecurityConsole
+                        port={targetPort}
+                        region={targetRegion}
+                        initialTab="iam-sts"
+                      />
+                    ) : (
+                      <ApiExplorer
+                        serviceId={activeService.id}
+                        port={targetPort}
+                        region={targetRegion}
+                      />
+                    )}
                   </>
                 ) : (
                   <section className="ec-slot">
@@ -266,14 +301,52 @@ export function App() {
             </>
           )}
 
-          {showMainContent && activeView !== 'services' && activeView !== 'cli' && (
+          {showMainContent && activeView === 'explorer' && (
             <main className="ec-content">
               <div className="ec-service-header">
-                <h1 className="ec-service-title">{VIEW_LABELS[activeView].title}</h1>
+                <h1 className="ec-service-title">{VIEW_LABELS.explorer.title}</h1>
               </div>
-              <section className="ec-slot">
-                <p className="ec-slot-text">{VIEW_LABELS[activeView].detail}</p>
-              </section>
+              <ApiExplorer
+                serviceId={explorerTarget?.serviceId ?? activeService?.id ?? 's3'}
+                operation={explorerTarget?.operation}
+                port={targetPort}
+                region={targetRegion}
+              />
+            </main>
+          )}
+
+          {showMainContent && activeView === 'traffic' && (
+            <main className="ec-content">
+              <div className="ec-service-header">
+                <h1 className="ec-service-title">{VIEW_LABELS.traffic.title}</h1>
+              </div>
+              <TrafficInspector
+                port={targetPort}
+                region={targetRegion}
+                onReplay={(entry) => {
+                  setExplorerTarget({
+                    serviceId: entry.serviceHint ?? activeService?.id ?? 's3',
+                    operation: entry.operationHint,
+                  });
+                  setActiveView('explorer');
+                }}
+              />
+            </main>
+          )}
+
+          {showMainContent && activeView === 'docker' && (
+            <main className="ec-content">
+              <div className="ec-service-header">
+                <h1 className="ec-service-title">{VIEW_LABELS.docker.title}</h1>
+              </div>
+              <InstanceManager
+                port={targetPort}
+                region={targetRegion}
+                onSelectTarget={(nextPort, nextRegion) => {
+                  setTargetPort(nextPort);
+                  setTargetRegion(nextRegion);
+                }}
+              />
             </main>
           )}
 
