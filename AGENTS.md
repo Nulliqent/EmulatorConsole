@@ -38,7 +38,8 @@ Each team member runs as a subagent and can interact with other team members (`s
    - `code-reviewer` and `security-engineer` **only** perform code and security reviews **after the feature implementation is completed**.
 4. **Fix & Re-Review Loop**:
    - Any issues found by `code-reviewer` or `security-engineer` are handed back to `senior-engineer` to fix.
-   - Once fixed, the changes are sent back to `code-reviewer` and/or `security-engineer` to review again until all issues are resolved and approved.
+   - **Mandatory regression tests**: Every fix (bug fix, security fix, or review fix) MUST include a targeted regression test (with `test-engineer` / `senior-engineer`) to prevent the same issue from reoccurring.
+   - Once fixed and covered by regression tests, the changes are sent back to `code-reviewer` and/or `security-engineer` to review again until all issues are resolved and approved.
 5. **Documentation**:
    - `document-maintainer` updates project documentation to reflect the completed and approved feature.
 
