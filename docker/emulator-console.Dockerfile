@@ -19,7 +19,9 @@ RUN pnpm install --frozen-lockfile || pnpm install
 COPY packages ./packages
 COPY apps ./apps
 
-RUN pnpm build
+COPY scripts ./scripts
+
+RUN pnpm build && mkdir -p .cache/models
 
 FROM base AS runtime
 ENV NODE_ENV=production
@@ -33,6 +35,7 @@ COPY --from=build /app/apps/server/package.json ./apps/server/package.json
 COPY --from=build /app/apps/server/dist ./apps/server/dist
 COPY --from=build /app/apps/server/node_modules ./apps/server/node_modules
 COPY --from=build /app/apps/web/dist ./apps/web/dist
+COPY --from=build /app/.cache/models ./.cache/models
 
 EXPOSE 3000 9298
 

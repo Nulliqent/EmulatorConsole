@@ -11,3 +11,6 @@ export const SUPPORTED_PROTOCOLS = [
 ] as const;
 
 export type SupportedProtocol = (typeof SUPPORTED_PROTOCOLS)[number];
+
+export * from './model.js';
+export * from './catalog.js';

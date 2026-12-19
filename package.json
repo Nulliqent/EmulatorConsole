@@ -12,7 +12,8 @@
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "dev:server": "pnpm --filter @emulator-console/server dev",
-    "dev:web": "pnpm --filter @emulator-console/web dev"
+    "dev:web": "pnpm --filter @emulator-console/web dev",
+    "sync:models": "node scripts/sync-models.mjs"
   },
   "devDependencies": {
     "typescript": "^5.7.3",
