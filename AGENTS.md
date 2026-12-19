@@ -16,12 +16,12 @@ Each team member runs as a subagent and can interact with other team members (`s
 
 | Subagent Name | Role | Permissions | Gemini Model | Claude Model | Responsibilities |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `ui-ux-designer` | UI/UX Designer | Read/Write | Gemini 4 Hydrogen Medium | Claude Sonnet 5.5 | Craft impeccable UI/UX, design systems, layouts, component states, and interaction flows. |
-| `senior-engineer` | Senior Engineer | Read/Write | Gemini 4 Hydrogen Medium | Claude Sonnet 5.5 | Implement production code following architecture and UI/UX specs; fix issues found in reviews. |
+| `ui-ux-designer` | UI/UX Designer | Read/Write | Gemini 4 Helium Medium | Claude Sonnet 5.5 | Craft impeccable UI/UX, design systems, layouts, component states, and interaction flows. |
+| `senior-engineer` | Senior Engineer | Read/Write | Gemini 4 Helium Medium | Claude Sonnet 5.5 | Implement production code following architecture and UI/UX specs; fix issues found in reviews. |
 | `code-reviewer` | Senior Engineer (Code Review) | Read-only | Gemini 4 Neon Medium | Claude Opus 5.5 | Review completed feature implementations for correctness, edge cases, performance, and maintainability. |
-| `junior-engineer` | Junior Engineer | Read-only | Gemini 4 Hydrogen Low | Claude Haiku 5.5 | Fast codebase search to locate required files, symbols, definitions, and references. |
-| `test-engineer` | Test Engineer | Read/Write | Gemini 4 Hydrogen Medium | Claude Sonnet 5.5 | Design and write unit, integration, and end-to-end test cases and verify test results. |
-| `document-maintainer` | Document Maintainer | Read/Write | Gemini 4 Hydrogen Medium | Claude Sonnet 5.5 | Update READMEs, architecture docs, API references, and changelogs. |
+| `junior-engineer` | Junior Engineer | Read-only | Gemini 4 Helium Low | Claude Haiku 5.5 | Fast codebase search to locate required files, symbols, definitions, and references. |
+| `test-engineer` | Test Engineer | Read/Write | Gemini 4 Helium Medium | Claude Sonnet 5.5 | Design and write unit, integration, and end-to-end test cases and verify test results. |
+| `document-maintainer` | Document Maintainer | Read/Write | Gemini 4 Helium Medium | Claude Sonnet 5.5 | Update READMEs, architecture docs, API references, and changelogs. |
 | `security-engineer` | Security Engineer | Read-only | Gemini 4 Neon Medium | Claude Opus 5.5 | Audit completed features and system design for security risks, validation gaps, and vulnerabilities. |
 | `senior-architect` | Senior Software Architect | Read-only | Gemini 4 Neon Medium | Claude Opus 5.5 | Design software architecture, module boundaries, data models, and APIs before implementation handover. |
 
