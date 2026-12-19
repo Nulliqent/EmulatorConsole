@@ -199,4 +199,16 @@ describe('Fastify proxy endpoints', () => {
 
     await app.close();
   });
+
+  it('rejects upstream responses exceeding maxResponseBytes', async () => {
+    await expect(
+      executeProxyRequest({
+        port: mockPort,
+        useTls: false,
+        method: 'GET',
+        path: '/',
+        maxResponseBytes: 8,
+      }),
+    ).rejects.toThrow(/Proxy response exceeds maximum size/);
+  });
 });

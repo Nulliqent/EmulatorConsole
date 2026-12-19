@@ -14,7 +14,7 @@ COPY packages/smithy-core/package.json ./packages/smithy-core/package.json
 COPY apps/server/package.json ./apps/server/package.json
 COPY apps/web/package.json ./apps/web/package.json
 
-RUN pnpm install --frozen-lockfile || pnpm install
+RUN pnpm install --frozen-lockfile
 
 COPY packages ./packages
 COPY apps ./apps

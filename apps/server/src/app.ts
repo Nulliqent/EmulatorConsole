@@ -70,6 +70,14 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     }
   });
 
+  app.addHook('onSend', async (request, reply, payload) => {
+    if (request.url.startsWith('/api/')) {
+      reply.header('X-Content-Type-Options', 'nosniff');
+      reply.header('Cache-Control', 'no-store');
+    }
+    return payload;
+  });
+
   app.get('/api/health', async () => {
     return {
       status: 'ok',

@@ -109,7 +109,7 @@ export function parseXml(xml: string): Record<string, unknown> {
     }
 
     const { tagName } = open;
-    const children: Record<string, unknown> = {};
+    const children: Record<string, unknown> = Object.create(null);
     let hasChildren = false;
     let text = '';
 

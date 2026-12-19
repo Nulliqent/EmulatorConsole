@@ -109,6 +109,7 @@ export interface ProxyExecutionOptions {
     now?: Date;
   };
   timeoutMs?: number;
+  maxResponseBytes?: number;
 }
 
 export interface ProxyExecutionResult {
@@ -117,6 +118,7 @@ export interface ProxyExecutionResult {
   body: Buffer;
 }
 
+export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']);
 
 /**
@@ -201,9 +203,25 @@ export async function executeProxyRequest(
         timeout: opts.timeoutMs ?? 15000,
       },
       (res) => {
+        const maxBytes = opts.maxResponseBytes ?? MAX_RESPONSE_BYTES;
+        let totalBytes = 0;
+        let exceeded = false;
         const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('data', (chunk: Buffer) => {
+          if (exceeded) return;
+          totalBytes += chunk.byteLength;
+          if (totalBytes > maxBytes) {
+            exceeded = true;
+            const err = new Error(`Proxy response exceeds maximum size of ${maxBytes} bytes`);
+            res.destroy(err);
+            req.destroy(err);
+            reject(err);
+            return;
+          }
+          chunks.push(chunk);
+        });
         res.on('end', () => {
+          if (exceeded) return;
           const respHeaders: Record<string, string> = {};
           for (const [k, v] of Object.entries(res.headers)) {
             if (Array.isArray(v)) {

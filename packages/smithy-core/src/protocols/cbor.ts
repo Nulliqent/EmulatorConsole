@@ -166,7 +166,7 @@ class CborDecoder {
   private decodeMap(additional: number, depth: number): Record<string, unknown> {
     const len = this.readLength(additional);
     this.assertAvailable(len * 2);
-    const obj: Record<string, unknown> = {};
+    const obj: Record<string, unknown> = Object.create(null);
     for (let i = 0; i < len; i++) {
       const key = String(this.decode(depth + 1));
       if (FORBIDDEN_KEYS.has(key)) {

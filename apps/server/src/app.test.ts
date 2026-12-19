@@ -102,4 +102,25 @@ describe('@emulator-console/server', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('sets X-Content-Type-Options and Cache-Control headers on /api/* responses', async () => {
+    const app = buildApp({ catalogPath: '/nonexistent/catalog.json' });
+    try {
+      const healthRes = await app.inject({
+        method: 'GET',
+        url: '/api/health',
+      });
+      expect(healthRes.headers['x-content-type-options']).toBe('nosniff');
+      expect(healthRes.headers['cache-control']).toBe('no-store');
+
+      const catalogRes = await app.inject({
+        method: 'GET',
+        url: '/api/catalog',
+      });
+      expect(catalogRes.headers['x-content-type-options']).toBe('nosniff');
+      expect(catalogRes.headers['cache-control']).toBe('no-store');
+    } finally {
+      await app.close();
+    }
+  });
 });
