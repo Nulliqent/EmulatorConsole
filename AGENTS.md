@@ -90,3 +90,8 @@ Default triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-f
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Coding standards
+
+React and TypeScript code follows the [React + TypeScript Style Guide](https://react-typescript-style-guide.com/). See `docs/coding-standards.md`.
+
