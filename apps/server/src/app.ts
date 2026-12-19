@@ -11,9 +11,11 @@ import {
   isAllowedOrigin,
   isLoopbackHost,
 } from './proxy.js';
+import { resolveCatalog } from './catalog.js';
 
 export interface BuildAppOptions {
   emulatorHomeDir?: string;
+  catalogPath?: string;
 }
 
 interface RawProxyBody {
@@ -72,6 +74,10 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       service: 'emulator-console-server',
       smithyCoreVersion: SMITHY_CORE_VERSION,
     };
+  });
+
+  app.get<{ Querystring: { q?: string } }>('/api/catalog', async (request) => {
+    return resolveCatalog(options.catalogPath, request.query.q);
   });
 
   app.post<{ Body: RawProxyBody }>('/api/proxy/raw', async (request, reply) => {
